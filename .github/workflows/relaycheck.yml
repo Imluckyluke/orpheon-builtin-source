@@ -16,3 +16,7 @@ jobs:
               echo "CLOSED $p"
             fi
           done
+      - name: Orpheon relay path
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://109.125.177.141:2526/orpheon/health || echo 000)
+          echo "ORPHEON_PATH_CODE=$code"
