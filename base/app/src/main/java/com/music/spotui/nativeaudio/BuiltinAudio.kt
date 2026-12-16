@@ -164,6 +164,14 @@ object BuiltinAudio {
         }
     }
 
+    /** The session changed (a sign-in): answers from the anonymous session (previews) are dropped, YouTube tried again. */
+    fun onSessionChanged() {
+        cache.clear()
+        lastPicked.clear()
+        botBlockedUntil = 0
+        Logbook.log("audio builtin: session changed, resolved answers dropped")
+    }
+
     /**
      * The audio of [track], or null when YouTube has no usable match. Blocks on a worker thread.
      * [fresh]: the kept address was refused (expired, gone, 403): resolve again, avoiding the
