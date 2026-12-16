@@ -59,6 +59,7 @@ object YtmRuntime {
             val ok = runCatching { account.refreshSignIn() }.getOrDefault(false)
             signedIn = ok
             Logbook.log("ytmusic: ${if (ok) "signed in" else "not signed in"}")
+            pushCookies()
         }
     }
 
@@ -67,6 +68,15 @@ object YtmRuntime {
         Logbook.log("ytmusic: sign-in ${if (ok) "done" else "left signed out"}")
         host.flush()
         startIfChosen()
+        pushCookies()
+    }
+
+    /** The session's cookies go to the built-in source: YouTube then sees the account, not an anonymous visitor. */
+    private fun pushCookies() {
+        MyspotiRuntime.scope.launch {
+            val r = runCatching { com.music.spotui.video.YouTubeSource.refreshCookies() }
+            Logbook.log("ytmusic: session cookies ${if (r.isSuccess) "passed to the built-in source" else "not available"}")
+        }
     }
 
     /** Signs out of YouTube Music on this phone: the session's cookies are deleted. */
@@ -74,6 +84,7 @@ object YtmRuntime {
         MyspotiRuntime.scope.launch {
             runCatching { account.signOut() }
             signedIn = false
+            com.music.spotui.video.YouTubeSource.setCookie(null)
             host.unload()
         }
     }

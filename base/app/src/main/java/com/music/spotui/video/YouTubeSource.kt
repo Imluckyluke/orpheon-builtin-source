@@ -49,6 +49,28 @@ object YouTubeSource {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** The YouTube Music session's cookies, when the user signed in: requests then belong to the account. */
+    @Volatile private var cookieHeader: String? = null
+
+    fun setCookie(header: String?) {
+        cookieHeader = header?.takeIf { it.isNotBlank() }
+    }
+
+    /** Reads the YouTube Music session's cookies (needs the app's WebView profile) and keeps them. */
+    suspend fun refreshCookies() {
+        val c = runCatching {
+            if (!com.music.spotui.di.YtmRuntime.chosen || !com.music.spotui.di.YtmRuntime.signedIn) return@runCatching null
+            com.music.spotui.di.YtmRuntime.host.header("https://www.youtube.com/")
+        }.getOrNull()
+        cookieHeader = c?.takeIf { it.isNotBlank() }
+    }
+
+    private fun withCookies(b: okhttp3.Request.Builder, url: String) {
+        val c = cookieHeader ?: return
+        val h = url.substringAfter("://", "").substringBefore('/').lowercase()
+        if (h.endsWith("youtube.com") || h.endsWith("google.com") || h.endsWith("googleapis.com")) b.header("Cookie", c)
+    }
+
     @Volatile private var ready = false
     @Volatile private var extractorLocale = ""
     private val infoCache = SingleFlightCache<String, StreamInfo>(24, 30 * 60_000L)
@@ -85,6 +107,7 @@ object YouTubeSource {
                     .setPoTokenProvider(com.music.spotui.nativeaudio.potoken.NewPipePoTokenGenerator())
             }.onFailure { Log.w(TAG, "poToken provider not set: ${it.javaClass.simpleName}") }
             ready = true
+            app.myspoti.host.android.MyspotiRuntime.scope.launch { runCatching { refreshCookies() } }
         }
     }
 
@@ -99,6 +122,7 @@ object YouTubeSource {
                 b.removeHeader(k)
                 values.forEach { b.addHeader(k, it) }
             }
+            withCookies(b, request.url())
             return InterruptibleHttp.read(http.newCall(b.build())) { r ->
                 Response(
                     r.code, r.message, r.headers.toMultimap(),
@@ -347,6 +371,7 @@ object YouTubeSource {
             .post(body.toString().toRequestBody())
             .header("Content-Type", "application/json")
             .header("User-Agent", WEB_UA)
+            .also { withCookies(it, "https://www.youtube.com/youtubei/v1/player") }
             .build()
         val text = InterruptibleHttp.read(http.newCall(req)) {
             if (!it.isSuccessful) throw IOException("WEB player HTTP ${it.code}")
@@ -440,6 +465,7 @@ object YouTubeSource {
             .post(body.toString().toRequestBody())
             .header("Content-Type", "application/json")
             .header("User-Agent", ua)
+            .also { withCookies(it, "https://www.youtube.com/youtubei/v1/player") }
             .build()
         val text = InterruptibleHttp.read(http.newCall(req)) {
             if (!it.isSuccessful) throw IOException("ANDROID_VR player HTTP ${it.code}")
