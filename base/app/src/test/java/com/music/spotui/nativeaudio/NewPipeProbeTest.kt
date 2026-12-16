@@ -42,6 +42,69 @@ class NewPipeProbeTest {
         }
     }
 
+    @Test fun probeClients() {
+        NewPipe.init(Dl, Localization("en", "US"), ContentCountry("US"))
+        val loc = Localization("en", "US")
+        val cc = ContentCountry("US")
+        val ids = listOf("9sJZOGxRxwM", "yQzL3S1_1vE", "dQw4w9WgXcQ")
+        for (id in ids) {
+            for (cname in listOf("visionos", "ios", "android")) {
+                try {
+                    val cpn = org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce()
+                    val pr: com.grack.nanojson.JsonObject = when (cname) {
+                        "visionos" -> org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.getVisionOsPlayerResponse(cc, loc, id, cpn)
+                        "ios" -> org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.getIosPlayerResponse(cc, loc, id, cpn, null)
+                        else -> org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.getAndroidReelPlayerResponse(cc, loc, id, cpn)
+                    }
+                    val ps = pr.getObject("playabilityStatus")
+                    println("PROBE3 $id $cname status=${ps?.getString("status")} reason=${ps?.getString("reason")?.take(80)}")
+                    val fmts = pr.getObject("streamingData")?.getArray("adaptiveFormats")
+                    if (fmts != null) {
+                        val audio = fmts.streamAsJsonObjects().filter { it.getString("mimeType", "").startsWith("audio/") }.toList()
+                        println("PROBE3 $id $cname adaptive audio=${audio.size} all=${fmts.size()}")
+                        for (f in audio.take(4)) {
+                            runCatching {
+                                val it = f.getInt("itag")
+                                val mt = f.getString("mimeType", "")
+                                var u: String? = f.getString("url", null)
+                                if (u == null) {
+                                    val cipherStr = f.getString("signatureCipher", f.getString("cipher", null))
+                                    if (cipherStr != null) {
+                                        val params = cipherStr.split("&").mapNotNull { kv ->
+                                            kv.split("=", limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
+                                        }.toMap()
+                                        val sp = params["sp"] ?: "signature"
+                                        val sig = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.deobfuscateSignature(id, params["s"].orEmpty())
+                                        u = params["url"] + "&" + sp + "=" + sig
+                                    }
+                                }
+                                if (u == null) { println("PROBE3   itag=$it no url"); return@runCatching }
+                                u = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(id, u)
+                                u = u + "&cpn=" + cpn
+                                fun p(k: String) = Regex("[?&]$k=([^&]*)").find(u!!)?.groupValues?.get(1)?.take(10) ?: "-"
+                                println("PROBE3   itag=$it mt=${mt.take(30)} c=${p("c")} n=${p("n")} pot=${p("pot")} ip=${p("ip")}")
+                                val ua = when (cname) {
+                                    "visionos" -> org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(loc)
+                                    "ios" -> org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getIosUserAgent(loc)
+                                    else -> org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getAndroidUserAgent(loc)
+                                }
+                                val c = URL(u).openConnection() as HttpURLConnection
+                                c.connectTimeout = 10000; c.readTimeout = 10000
+                                c.setRequestProperty("Range", "bytes=0-1023")
+                                c.setRequestProperty("User-Agent", ua)
+                                val code = runCatching { c.responseCode }.getOrElse { -1 }
+                                println("PROBE3   GET $cname itag=$it -> $code")
+                                c.disconnect()
+                            }.onFailure { println("PROBE3   fmt err $it") }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    println("PROBE3 $id $cname ERR ${t.javaClass.simpleName}: ${t.message?.take(100)}")
+                }
+            }
+        }
+    }
+
     @Test fun probeStreams() {
         NewPipe.init(Dl, Localization("en", "US"), ContentCountry("US"))
         val queries = listOf("Kanye West Praise God audio", "JAY-Z Kanye West Ni**as In Paris audio")
