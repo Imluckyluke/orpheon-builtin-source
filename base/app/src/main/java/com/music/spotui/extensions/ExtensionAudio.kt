@@ -151,6 +151,44 @@ object ExtensionAudio {
 
     private val warming = ConcurrentHashMap.newKeySet<String>()
 
+    /** Ahead asks that outlive the call that scheduled them (the queue's next songs). */
+    private val prefetchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val prefetching = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Resolves the next songs of the local queue ahead (the built-in source per song), so the
+     * following song or a tap on Next starts at once instead of waiting for the network.
+     */
+    private fun prefetchUpcoming() {
+        if (com.music.spotui.data.DataSaver.active) return
+        prefetchScope.launch {
+            runCatching {
+                if (!OfflineStore.isOnline(com.music.spotui.di.Graph.app)) return@launch
+                val count = if (com.music.spotui.data.DataSaver.metered) 1 else 3
+                val next = withContext(Dispatchers.Main) { LocalPlayer.upcoming(count) }
+                for (t in next) {
+                    if (t.uri.scheme != SCHEME) continue
+                    val id = t.uri.lastPathSegment.orEmpty()
+                    if (id.isBlank() || known[id]?.fresh == true || OfflineStore.isDownloaded(id)) continue
+                    if (!prefetching.add(id)) continue
+                    prefetchScope.launch {
+                        try {
+                            val a = Extensions.audio(track(t.uri), ahead = true) ?: return@launch
+                            keep(id, a)
+                            a.manifest?.let { m ->
+                                runCatching { com.music.spotui.data.offline.DashLive.open(m, a.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa).warm() }
+                            }
+                        } catch (t: Throwable) {
+                            if (t is kotlinx.coroutines.CancellationException) throw t
+                        } finally {
+                            prefetching.remove(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** The songs whose extension answer is still awaited after Spotify started them ([playList]). */
     private val awaited = ConcurrentHashMap.newKeySet<String>()
 
@@ -175,29 +213,38 @@ object ExtensionAudio {
         if (!Extensions.hasAudioSource() || com.music.spotui.data.DataSaver.active || !OfflineStore.isOnline(com.music.spotui.di.Graph.app)) return
         if (com.music.spotui.di.SongPlayer.activeDevice.value != null) return
         val count = if (com.music.spotui.data.DataSaver.metered) 1 else 3
-        songs.asSequence()
+        val list = songs.asSequence()
             .filter { it.spotifyTrackId.isNotBlank() && it.playable && !OfflineStore.isDownloaded(it.spotifyTrackId) }
             .filter { known[it.spotifyTrackId]?.fresh != true }
             .take(count).toList()
-            .forEach { s ->
-                // A tap came meanwhile: its song is asked, not these (a slow source held the tap
-                // behind three asks ahead of up to 15 s each, seen with a large Liked Songs).
-                if (picking.get() > 0) return
-                if (!warming.add(s.spotifyTrackId)) return@forEach
-                try {
-                    val a = withContext(Dispatchers.IO) {
-                        Extensions.audio(Extensions.trackInfo(s.spotifyTrackId, s.title, s.singer, s.album, s.durationMs.toLong(), s.coverUri), timeoutMs = Extensions.PICK_AUDIO_MS)
-                    } ?: return@forEach
-                    keep(s.spotifyTrackId, a)
-                    a.manifest?.let { m ->
-                        withContext(Dispatchers.IO) {
-                            runCatching { com.music.spotui.data.offline.DashLive.open(m, a.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa).warm() }
-                        }
+        // A tap came meanwhile: its song is asked, not these (a slow source held the tap
+        // behind three asks ahead of up to 15 s each, seen with a large Liked Songs).
+        suspend fun warmOne(s: SongsModel) {
+            if (picking.get() > 0) return
+            if (!warming.add(s.spotifyTrackId)) return
+            try {
+                val a = withContext(Dispatchers.IO) {
+                    Extensions.audio(Extensions.trackInfo(s.spotifyTrackId, s.title, s.singer, s.album, s.durationMs.toLong(), s.coverUri), timeoutMs = Extensions.PICK_AUDIO_MS, ahead = true)
+                } ?: return
+                keep(s.spotifyTrackId, a)
+                a.manifest?.let { m ->
+                    withContext(Dispatchers.IO) {
+                        runCatching { com.music.spotui.data.offline.DashLive.open(m, a.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa).warm() }
                     }
-                } finally {
-                    warming.remove(s.spotifyTrackId)
                 }
+            } finally {
+                warming.remove(s.spotifyTrackId)
             }
+        }
+        // With only the built-in source there is no shared extension thread to serialize on: the
+        // few songs are resolved side by side so the first tap is ready sooner.
+        if (!Extensions.audioSourceOn()) {
+            kotlinx.coroutines.coroutineScope {
+                list.forEach { s -> launch { warmOne(s) } }
+            }
+        } else {
+            list.forEach { warmOne(it) }
+        }
     }
 
     /** The extension that gave the audio of the song with Spotify id [trackId] last, or null. */
@@ -223,6 +270,7 @@ object ExtensionAudio {
      */
     fun resolve(u: Uri, again: Boolean = false, ahead: Boolean = false): AudioStream? {
         Saved.load()
+        if (u.scheme == SCHEME) prefetchUpcoming()
         val key = u.lastPathSegment.orEmpty()
         if (again) {
             known.remove(key)
@@ -317,8 +365,10 @@ object ExtensionAudio {
         val tracks = withContext(Dispatchers.Default) { list.map(::localTrack) }
         return withContext(Dispatchers.Main) {
             isLatest().also {
-                if (it) LocalPlayer.play(tracks, at, shuffle = shuffle, context = context, contextUri = contextUri, startMs = startMs, continues = true)
-                else app.myspoti.host.android.Logbook.log("audio: ${picked.title} answered after a newer pick, not played")
+                if (it) {
+                    LocalPlayer.play(tracks, at, shuffle = shuffle, context = context, contextUri = contextUri, startMs = startMs, continues = true)
+                    prefetchUpcoming()
+                } else app.myspoti.host.android.Logbook.log("audio: ${picked.title} answered after a newer pick, not played")
             }
         }
     }

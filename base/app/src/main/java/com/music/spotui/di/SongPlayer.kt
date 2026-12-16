@@ -1562,6 +1562,11 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("audio: the extension answered late for $trackId: it plays it from ${getCurrentPosition()} ms")
         if (!isPlaying()) {
             val song = songs?.firstOrNull { it.spotifyTrackId == trackId } ?: q.current?.takeIf { it.spotifyTrackId == trackId } ?: return
+            // No audio-source extension: the built-in source was just slow; start the song now.
+            if (!com.music.spotui.extensions.Extensions.audioSourceOn()) {
+                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs)
+                return
+            }
             putPausedOnExtension(trackId, songs ?: listOf(song)) { }
             return
         }

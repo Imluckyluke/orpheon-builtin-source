@@ -538,6 +538,18 @@ object LocalPlayer {
         continueIfLast(p)
     }
 
+    /** The [count] songs after the current one in the queue, in play order (main thread). */
+    fun upcoming(count: Int): List<LocalTrack> {
+        if (!active.value || count <= 0) return emptyList()
+        val p = exo ?: return emptyList()
+        val cur = p.currentMediaItemIndex
+        if (cur !in tracks.indices) return emptyList()
+        val from = cur + 1
+        val to = (cur + 1 + count).coerceAtMost(tracks.size)
+        if (from >= to) return emptyList()
+        return tracks.subList(from, to).toList()
+    }
+
     /** Back to Spotify: stop and forget the local queue. */
     fun stop() {
         if (!active.value) return

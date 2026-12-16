@@ -171,6 +171,26 @@ object YouTubeSource {
         }
     }
 
+    /**
+     * Relaxed candidates for the built-in audio source when the strict song / audio match found
+     * nothing: the title's words, no lyric / cover / remix upload, length near the track's
+     * (8 s at most when known), closest length first, the artist's own channel first.
+     */
+    fun audioCandidates(title: String, artist: String, durationMs: Long): List<Hit> {
+        val main = artist.substringBefore(",").trim()
+        val music = runCatching { search("$title $main", YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
+        val plain = runCatching { search("$title $main audio", YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
+        return (music + plain)
+            .filter { it.durationSec > 0 && it.name.isNotBlank() && titleMatches(it.name, title) && !excluded.containsMatchIn(it.name) }
+            .filter { durationMs <= 0 || kotlin.math.abs(it.durationSec * 1000 - durationMs) <= 8_000 }
+            .sortedBy { h ->
+                val d = if (durationMs > 0) kotlin.math.abs(h.durationSec * 1000 - durationMs) else 0L
+                d - (if (sameArtist(h, main)) 1_500 else 0) - (if (h.uploader.contains("Topic", ignoreCase = true)) 1_000 else 0)
+            }
+            .distinctBy { it.url }
+            .take(4)
+    }
+
     /** Completed metadata is shared read-only; never mutate its streams or the returned StreamInfo. */
     fun info(url: String, fresh: Boolean = false): StreamInfo {
         checkInterrupted()

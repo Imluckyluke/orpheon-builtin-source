@@ -858,7 +858,10 @@ object Extensions {
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
     suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? =
-        audioExtensions(track, timeoutMs, ahead) ?: BuiltinAudio.resolve(track)
+        // No audio-source extension turned on (the usual case with the built-in source): skip the
+        // extension plumbing (ISRC lookup from Spotify, startup wait, misses) and ask it directly.
+        if (!audioSourceOn()) BuiltinAudio.resolve(track)
+        else audioExtensions(track, timeoutMs, ahead) ?: BuiltinAudio.resolve(track)
 
     /** The same from the `audio-source` extensions only (see [audio] for the built-in fallback). */
     private suspend fun audioExtensions(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
