@@ -75,6 +75,12 @@ object YouTubeSource {
             val loc = Locale.getDefault()
             extractorLocale = loc.toLanguageTag()
             NewPipe.init(OkDownloader, Localization(loc.language, loc.country.ifBlank { null }), ContentCountry(loc.country.ifBlank { "US" }))
+            // On-device BotGuard poTokens (the same machinery yt-dlp's bgutil supplies): YouTube's
+            // "sign in to confirm you're not a bot" answers the ordinary clients without them.
+            runCatching {
+                org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
+                    .setPoTokenProvider(com.music.spotui.nativeaudio.potoken.NewPipePoTokenGenerator())
+            }.onFailure { Log.w(TAG, "poToken provider not set: ${it.javaClass.simpleName}") }
             ready = true
         }
     }
@@ -294,6 +300,114 @@ object YouTubeSource {
         } else 2
     }.thenByDescending { it.kbps ?: 0 }
 
+    private const val WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
+
+    /**
+     * The WEB client's streams, with the player and streaming poTokens minted on the device by
+     * the BotGuard WebView (see potoken/). This is the same pair the YouTube website sends; it is
+     * how a request answers when the ordinary clients are refused with "sign in to confirm you're
+     * not a bot".
+     */
+    private fun webStreams(videoId: String): List<ClientAudio> {
+        init()
+        checkInterrupted()
+        val tokens = runCatching {
+            com.music.spotui.nativeaudio.potoken.NewPipePoTokenGenerator().getWebClientPoToken(videoId)
+        }.getOrNull() ?: return emptyList()
+        val loc = Locale.getDefault()
+        val sigTs = runCatching {
+            org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
+        }.getOrNull() ?: 0
+        val body = buildJsonObject {
+            put("context", buildJsonObject {
+                put("client", buildJsonObject {
+                    put("clientName", JsonPrimitive("WEB"))
+                    put("clientVersion", JsonPrimitive(org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getClientVersion()))
+                    put("hl", JsonPrimitive(loc.language.ifBlank { "en" }))
+                    put("gl", JsonPrimitive(loc.country.ifBlank { "US" }))
+                    put("visitorData", JsonPrimitive(tokens.visitorData))
+                })
+            })
+            put("videoId", JsonPrimitive(videoId))
+            put("contentCheckOk", JsonPrimitive(true))
+            put("racyCheckOk", JsonPrimitive(true))
+            put("serviceIntegrityDimensions", buildJsonObject { put("poToken", JsonPrimitive(tokens.playerRequestPoToken)) })
+            put("playbackContext", buildJsonObject {
+                put("contentPlaybackContext", buildJsonObject { put("signatureTimestamp", JsonPrimitive(sigTs)) })
+            })
+        }
+        val req = okhttp3.Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false")
+            .post(body.toString().toRequestBody())
+            .header("Content-Type", "application/json")
+            .header("User-Agent", WEB_UA)
+            .build()
+        val text = InterruptibleHttp.read(http.newCall(req)) {
+            if (!it.isSuccessful) throw IOException("WEB player HTTP ${it.code}")
+            it.body?.string().orEmpty()
+        }
+        val root = Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(text) as? JsonObject ?: return emptyList()
+        val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.content
+        if (status != "OK") {
+            if (status != null) Log.w(TAG, "WEB poToken $videoId: $status")
+            return emptyList()
+        }
+        val formats = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }.orEmpty()
+        val player = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager")
+        val out = ArrayList<ClientAudio>()
+        for (f in formats) {
+            fun str(k: String) = (f[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val mime = str("mimeType").orEmpty()
+            if (!mime.startsWith("audio/")) continue
+            var u = str("url")
+            if (u == null) {
+                val cipher = str("signatureCipher") ?: str("cipher") ?: continue
+                val params = cipher.split("&").mapNotNull { kv ->
+                    val kvp = kv.split("=", limit = 2)
+                    if (kvp.size == 2) kvp[0] to java.net.URLDecoder.decode(kvp[1], "UTF-8") else null
+                }.toMap()
+                val rawUrl = params["url"] ?: continue
+                val sig = params["s"]?.takeIf { it.isNotEmpty() }?.let { value ->
+                    runCatching {
+                        player.getMethod("deobfuscateSignature", String::class.java, String::class.java)
+                            .invoke(null, videoId, value) as? String
+                    }.getOrNull()
+                }
+                u = if (sig != null) rawUrl + "&" + (params["sp"] ?: "signature") + "=" + sig else rawUrl
+            }
+            val deob = runCatching {
+                player.getMethod("getUrlWithThrottlingParameterDeobfuscated", String::class.java, String::class.java)
+                    .invoke(null, videoId, u) as? String
+            }.getOrNull() ?: continue
+            var url = deob
+            if (!url.contains("&pot=") && !tokens.streamingDataPoToken.isNullOrBlank()) url += "&pot=" + tokens.streamingDataPoToken
+            val itag = (f["itag"] as? JsonPrimitive)?.content?.toIntOrNull() ?: -1
+            val bitrate = (f["bitrate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+            val kbps = bitrate.takeIf { it > 0 }?.div(1000)
+            val mimeType = when {
+                mime.startsWith("audio/mp4") -> "audio/mp4"
+                mime.startsWith("audio/webm") -> "audio/webm"
+                else -> mime.substringBefore(';')
+            }
+            val codec = when {
+                mime.contains("mp4a") -> "aac"
+                mime.contains("opus") -> "opus"
+                else -> null
+            }
+            out += ClientAudio(
+                "web_pot", itag, if (mimeType == "audio/mp4") "M4A" else "WebM", kbps,
+                AudioStream(
+                    url = url, headers = mapOf("User-Agent" to WEB_UA), mimeType = mimeType,
+                    durationMs = (f["approxDurationMs"] as? JsonPrimitive)?.content?.toLongOrNull(),
+                    providerId = null, manifest = null, expiresInMs = null, bitDepth = null, sampleRate = null,
+                    codec = codec, source = if (kbps != null) "YouTube · $kbps kbps" else "YouTube",
+                ),
+            )
+        }
+        return out
+    }
+
     private fun androidVrStreams(videoId: String): List<ClientAudio> {
         init()
         checkInterrupted()
@@ -414,6 +528,9 @@ object YouTubeSource {
         val allOut = ArrayList<ClientAudio>()
         // The Oculus client first: it answers where the others are bot-checked, with plain URLs.
         runCatching { androidVrStreams(videoId) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { allOut += it }
+        // The web client with an on-device BotGuard poToken: what YouTube's own site uses.
+        // Only when the Oculus client had nothing, so a working path does not mint tokens.
+        if (allOut.isEmpty()) runCatching { webStreams(videoId) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { allOut += it }
         if (firstOnly && allOut.isNotEmpty()) {
             return allOut.distinctBy { it.stream.url }.sortedWith(clientOrder())
         }
