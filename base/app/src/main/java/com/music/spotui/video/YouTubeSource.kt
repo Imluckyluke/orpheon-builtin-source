@@ -74,9 +74,29 @@ object YouTubeSource {
 
     private fun withCookies(b: okhttp3.Request.Builder, url: String) {
         val c = cookieHeader ?: return
-        val h = url.substringAfter("://", "").substringBefore('/').lowercase()
-        if (h.endsWith("youtube.com") || h.endsWith("google.com") || h.endsWith("googleapis.com")) b.header("Cookie", c)
+        val host = url.substringAfter("://", "").substringBefore('/').lowercase()
+        if (!(host.endsWith("youtube.com") || host.endsWith("google.com") || host.endsWith("googleapis.com"))) return
+        b.header("Cookie", c)
+        // Google's own authentication header, derived from the SAPISID cookie: cookies alone are
+        // not enough for the InnerTube player endpoints of a signed-in session.
+        val sapisid = cookieValue(c, "SAPISID") ?: cookieValue(c, "__Secure-3PAPISID") ?: return
+        val timestamp = System.currentTimeMillis() / 1000
+        val origin = if (host.contains("music.youtube.com")) "https://music.youtube.com" else "https://www.youtube.com"
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+            .digest("$timestamp $sapisid $origin".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        b.header("Authorization", "SAPISIDHASH ${timestamp}_$digest")
+        b.header("X-Goog-AuthUser", "0")
     }
+
+    private fun cookieValue(header: String, name: String): String? = header.split(';')
+        .map { it.trim() }
+        .firstOrNull { it.substringBefore('=').trim() == name }
+        ?.substringAfter('=', "")
+        ?.takeIf { it.isNotBlank() }
+
+    /** Whether a signed-in YouTube Music session's cookies are in use (for diagnostics). */
+    fun hasSessionCookies(): Boolean = !cookieHeader.isNullOrBlank()
 
     @Volatile private var ready = false
     @Volatile private var extractorLocale = ""

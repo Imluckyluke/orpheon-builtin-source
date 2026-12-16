@@ -75,7 +75,8 @@ object YtmRuntime {
     private fun pushCookies() {
         MyspotiRuntime.scope.launch {
             val r = runCatching { com.music.spotui.video.YouTubeSource.refreshCookies() }
-            Logbook.log("ytmusic: session cookies ${if (r.isSuccess) "passed to the built-in source" else "not available"}")
+            val has = com.music.spotui.video.YouTubeSource.hasSessionCookies()
+            Logbook.log("ytmusic: session cookies ${if (r.isSuccess && has) "passed to the built-in source" else "not found (${r.exceptionOrNull()?.javaClass?.simpleName ?: "empty"})"}")
             if (r.isSuccess) {
                 // A preview kept from the anonymous session must not win over the account's streams.
                 runCatching { com.music.spotui.nativeaudio.BuiltinAudio.onSessionChanged() }
