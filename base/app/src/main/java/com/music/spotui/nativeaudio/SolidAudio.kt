@@ -31,7 +31,7 @@ object SolidAudio {
     /** The audio of [track] from a fallback source, or null when none has a safe match. Blocks (IO). */
     fun resolve(track: TrackInfo): AudioStream? {
         if (track.title.isBlank() || track.artist.isBlank()) return null
-        val out = joox(track) ?: netease(track) ?: soundcloud(track) ?: jiosaavn(track) ?: audius(track)
+        val out = joox(track) ?: netease(track) ?: soundcloud(track) ?: jiosaavn(track) ?: audius(track) ?: preview(track)
         out?.also { Logbook.log("audio builtin: ${track.title}: fallback ${it.source}") }
         return out
     }
@@ -52,14 +52,64 @@ object SolidAudio {
     // ── NetEase (through GD Studio) ──
 
     private fun netease(t: TrackInfo): AudioStream? {
-        val rows = gdSearch("netease", "${t.title} ${t.artist}")
-        val hit = pick(rows, t, { str(it, "name").orEmpty() }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
-        val id = str(hit, "id") ?: return null
+        // Direct NetEase search (one request), then GD Studio only for the address.
+        val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
+        val root = json("https://music.163.com/api/cloudsearch/pc?s=$q&type=1&limit=12&offset=0") as? JsonObject ?: return null
+        val songs = ((root["result"] as? JsonObject)?.get("songs") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        var hit: JsonObject? = null
+        for (o in songs) {
+            val artists = (o["ar"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let { a -> str(a, "name") } }.orEmpty()
+            if (!titleOk(str(o, "name").orEmpty(), t.title) || !artistOk(artists, t)) continue
+            if (!durOk(t.durationMs, num(o, "dt"))) continue
+            if (hit != null) return null
+            hit = o
+        }
+        val id = str(hit ?: return null, "id") ?: return null
         val url = gdUrl("netease", id)?.let(::httpsMusic126) ?: return null
         if (!safe(url) || !host(url, "music.126.net")) return null
         val head = range(url) ?: return null
         val flac = head.size >= 4 && head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() && head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
         return stream(url, if (flac) "flac" else "mp3", if (flac) "audio/flac" else "audio/mpeg", t, if (flac) "NetEase · FLAC" else "NetEase · MP3")
+    }
+
+    // ── Previews (always something plays) ──
+
+    private fun preview(t: TrackInfo): AudioStream? = deezerPreview(t) ?: itunesPreview(t)
+
+    private fun deezerPreview(t: TrackInfo): AudioStream? {
+        val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
+        val root = json("https://api.deezer.com/search/track?q=$q&limit=12") as? JsonObject ?: return null
+        val rows = root["data"] as? JsonArray ?: return null
+        var hit: JsonObject? = null
+        for (e in rows) {
+            val o = e as? JsonObject ?: continue
+            if (bool(o, "readable") != true) continue
+            val artist = (o["artist"] as? JsonObject)?.let { str(it, "name") }.orEmpty()
+            if (!titleOk(str(o, "title").orEmpty(), t.title) || !artistOk(listOf(artist), t)) continue
+            if (!durOk(t.durationMs, num(o, "duration") * 1000.0)) continue
+            if (hit != null) return null
+            hit = o
+        }
+        val u = str(hit ?: return null, "preview")?.replaceFirst(Regex("^http:"), "https:") ?: return null
+        if (!safe(u)) return null
+        return stream(u, "mp3", "audio/mpeg", t, "Deezer preview · 30s", 30_000)
+    }
+
+    private fun itunesPreview(t: TrackInfo): AudioStream? {
+        val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
+        val root = json("https://itunes.apple.com/search?term=$q&entity=song&limit=12&country=US") as? JsonObject ?: return null
+        val rows = root["results"] as? JsonArray ?: return null
+        var hit: JsonObject? = null
+        for (e in rows) {
+            val o = e as? JsonObject ?: continue
+            if (!titleOk(str(o, "trackName").orEmpty(), t.title) || !artistOk(listOf(str(o, "artistName").orEmpty()), t)) continue
+            if (!durOk(t.durationMs, num(o, "trackTimeMillis"))) continue
+            if (hit != null) return null
+            hit = o
+        }
+        val u = str(hit ?: return null, "previewUrl")?.replaceFirst(Regex("^http:"), "https:") ?: return null
+        if (!safe(u)) return null
+        return stream(u, "aac", "audio/mp4", t, "Apple Music preview · 30s", 30_000)
     }
 
     // ── SoundCloud ──
@@ -219,9 +269,15 @@ object SolidAudio {
 
     // ── HTTP ──
 
+    private val gdCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<JsonObject>>>()
+
     private fun gdSearch(source: String, query: String): List<JsonObject> {
+        val key = "$source\u0000$query"
+        gdCache[key]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.let { return it.second }
         val url = "$GD?" + form(mapOf("types" to "search", "source" to source, "name" to query, "count" to "10", "pages" to "1"))
-        return (json(url) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val out = (json(url) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        if (out.isNotEmpty()) gdCache[key] = System.currentTimeMillis() to out
+        return out
     }
 
     private fun gdUrl(source: String, id: String): String? {
@@ -255,9 +311,9 @@ object SolidAudio {
         }
     }.getOrNull()
 
-    private fun stream(url: String, codec: String, mime: String, t: TrackInfo, source: String) = AudioStream(
+    private fun stream(url: String, codec: String, mime: String, t: TrackInfo, source: String, lengthMs: Long = t.durationMs) = AudioStream(
         url = url, headers = emptyMap(), mimeType = mime,
-        durationMs = t.durationMs.takeIf { it > 0 }, providerId = null, manifest = null,
+        durationMs = lengthMs.takeIf { it > 0 }, providerId = null, manifest = null,
         expiresInMs = null, bitDepth = null, sampleRate = null, codec = codec, source = source,
     )
 

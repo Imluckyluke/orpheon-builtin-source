@@ -227,6 +227,8 @@ object BuiltinAudio {
         if (s.url.isBlank()) return null
         // SoundCloud's fallback is an HLS playlist: the downloader reads one file, not a playlist.
         if (s.mimeType == "application/x-mpegURL" || com.music.spotui.nativeaudio.HlsCache.isHls(s.url)) return null
+        // A 30-second preview is not the song: never saved as a download.
+        if ((s.source?.contains("preview", ignoreCase = true) == true)) return null
         return DownloadFile(
             url = s.url, manifest = null, headers = s.headers, format = "m4a",
             bitDepth = null, sampleRate = null, sizeHint = null, provider = "YouTube", isrcMatched = false,
