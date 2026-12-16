@@ -40,7 +40,7 @@ object SolidAudio {
 
     private fun joox(t: TrackInfo): AudioStream? {
         val rows = gdSearch("joox", "${t.title} ${t.artist}")
-        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") / 1000.0 }) ?: return null
+        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
         val id = str(hit, "id") ?: return null
         val url = gdUrl("joox", id) ?: return null
         if (!safe(url) || !host(url, "joox.com")) return null
@@ -53,7 +53,7 @@ object SolidAudio {
 
     private fun netease(t: TrackInfo): AudioStream? {
         val rows = gdSearch("netease", "${t.title} ${t.artist}")
-        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") / 1000.0 }) ?: return null
+        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
         val id = str(hit, "id") ?: return null
         val url = gdUrl("netease", id)?.let(::httpsMusic126) ?: return null
         if (!safe(url) || !host(url, "music.126.net")) return null
@@ -214,13 +214,13 @@ object SolidAudio {
         track: TrackInfo,
         title: (JsonObject) -> String,
         artists: (JsonObject) -> List<String>,
-        durationSec: (JsonObject) -> Double,
+        durationMs: (JsonObject) -> Double,
     ): JsonObject? {
         var hit: JsonObject? = null
         for (o in items) {
             val name = title(o)
             if (name.isBlank() || !titleOk(name, track.title)) continue
-            if (!artistOk(artists(o), track) || !durOk(track.durationMs, durationSec(o) * 1000.0)) continue
+            if (!artistOk(artists(o), track) || !durOk(track.durationMs, durationMs(o))) continue
             if (hit != null) return null // more than one safe match: nothing chosen
             hit = o
         }
