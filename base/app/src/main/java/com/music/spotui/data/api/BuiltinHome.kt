@@ -15,14 +15,15 @@ import java.util.Locale
 /**
  * Home without a music account: Spotify's personalized feed needs an account, so when there is
  * none (or it cannot answer) the shelves are built from the same accountless catalog the search
- * uses (Deezer, iTunes, MusicBrainz…). The cards are albums and artists of that catalog, so a tap
- * opens their real page and their songs play through the built-in audio source.
+ * uses (Deezer, iTunes, MusicBrainz…). Each shelf is a full row of albums (or a row of artists);
+ * a shelf with too few real matches is left out rather than shown half-empty.
  *
- * A few broad searches give the shelves; the artists the user opened from search lately lead,
- * as "More from …". Nothing is stored on a server.
+ * The user's own artists and taste lead, then a mix of Persian and English genres. Nothing is
+ * stored on a server.
  */
 object BuiltinHome {
     private const val FRESH_MS = 30 * 60_000L
+    private const val MIN_ROW = 6
 
     @Volatile private var cached: HomeFeedModel? = null
     @Volatile private var cachedAt = 0L
@@ -32,52 +33,52 @@ object BuiltinHome {
         val now = System.currentTimeMillis()
         cached?.takeIf { now - cachedAt < FRESH_MS }?.let { return it }
 
-        val fa = Locale.getDefault().language == "fa"
         // What the user opened lately, then what they actually played and liked (local taste).
         val opened = runCatching { getRecentItems(Graph.app) }.getOrDefault(emptyList())
             .filter { it.type == "artist" && it.name.isNotBlank() }
             .map { it.name }
-        val seedArtists = (opened + runCatching { LocalTaste.topArtists(3) }.getOrDefault(emptyList()))
+        val taste = (opened + runCatching { LocalTaste.topArtists(4) }.getOrDefault(emptyList()))
             .map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { it.lowercase(Locale.ROOT) }
-            .take(4)
+            .take(3)
 
-        val queries = if (fa) {
-            listOf(
-                "آهنگ جدید" to "تازه‌ها",
-                "پاپ فارسی" to "پاپ فارسی",
-                "هیپ هاپ فارسی" to "هیپ‌هاپ فارسی",
-                "موسیقی آرام" to "آرام و بی‌کلام",
-            )
-        } else {
-            listOf(
-                "new music 2026" to "Made for you",
-                "top hits" to "Popular now",
-                "hip hop" to "Hip-hop",
-                "chill music" to "Chill & focus",
-            )
-        }
+        // The user's artists first, then a balanced mix of Persian and English discovery. A row
+        // is only shown when the search filled it, so the screen never shows one lonely card.
+        val queries = ArrayList<Pair<String, String>>()
+        taste.forEach { queries += it to "بیشتر از $it" }
+        val fa = Locale.getDefault().language == "fa"
+        val genresFa = listOf(
+            "آهنگ جدید" to "تازه‌ها",
+            "پاپ فارسی" to "پاپ فارسی",
+            "هیپ هاپ فارسی" to "هیپ‌هاپ فارسی",
+            "رپ فارسی" to "رپ فارسی",
+            "موسیقی آرام" to "آرام",
+        )
+        val genresEn = listOf(
+            "top hits 2026" to "Popular now",
+            "new music 2026" to "New releases",
+            "hip hop" to "Hip-hop",
+            "pop music" to "Pop",
+            "chill music" to "Chill",
+        )
+        queries += (if (fa) genresFa + genresEn else genresEn + genresFa).take(6)
 
-        // The user's own artists first (no extra search: their name is enough), then the broad
-        // searches side by side so the feed is ready in about the time one takes.
         val found = coroutineScope {
-            val jobs = seedArtists.map { a ->
-                async(Dispatchers.IO) { a to search(a) }
-            } + queries.map { (q, title) ->
-                async(Dispatchers.IO) { title to search(q) }
-            }
+            val jobs = queries.map { (q, title) -> async(Dispatchers.IO) { title to search(q) } }
             jobs.map { it.await() }
         }
 
         val usedAlbums = HashSet<String>()
         val usedArtists = HashSet<String>()
-        val sections = ArrayList<HomeSection>()
+        val artistPool = LinkedHashMap<String, HomeItem.Artist>()
+        val albumSections = ArrayList<HomeSection>()
+        val albumPool = ArrayList<HomeItem.Album>()
+
         for ((title, result) in found) {
             if (result == null) continue
             val albums = result.albums.asSequence()
-                .filter { it.spotifyId.isNotBlank() && it.name.isNotBlank() }
+                .filter { it.spotifyId.isNotBlank() && it.name.isNotBlank() && it.coverUri.startsWith("http") }
                 .filter { usedAlbums.add(it.spotifyId) }
-                .take(8)
                 .map { a ->
                     HomeItem.Album(
                         id = a.spotifyId,
@@ -87,16 +88,22 @@ object BuiltinHome {
                         artists = a.artists,
                     )
                 }.toList()
-            val artists = if (albums.size < 4) result.artists.asSequence()
-                .filter { it.id.isNotBlank() && it.name.isNotBlank() }
-                .filter { usedArtists.add(it.id) }
-                .take(6)
-                .map { HomeItem.Artist(name = it.name, imageUrl = it.coverUri, id = it.id) }
-                .toList() else emptyList()
-            val items = albums + artists
-            if (items.isNotEmpty()) sections += HomeSection(title, items)
-            if (sections.size >= 5) break
+            albumPool += albums
+            if (albums.size >= MIN_ROW) albumSections += HomeSection(title, albums.take(12))
+            for (a in result.artists) {
+                if (a.id.isBlank() || a.name.isBlank() || !a.coverUri.startsWith("http")) continue
+                if (usedArtists.add(a.id)) artistPool[a.id] = HomeItem.Artist(a.name, a.coverUri, a.id)
+            }
         }
+        // Still nearly empty: the pooled albums, in rows of twelve, keep Home useful.
+        if (albumSections.size < 2) {
+            val extra = albumPool.distinctBy { it.id }.chunked(12).take(3)
+            extra.forEachIndexed { i, row -> if (row.size >= MIN_ROW) albumSections += HomeSection(if (i == 0) "کشف کن" else "برای تو", row) }
+        }
+
+        val sections = ArrayList<HomeSection>()
+        sections += albumSections.take(6)
+        if (artistPool.size >= MIN_ROW) sections += HomeSection("هنرمندان", artistPool.values.take(12))
         if (sections.isEmpty()) return null
         val model = HomeFeedModel(greeting = "", sections = sections, accountless = true)
         cached = model
