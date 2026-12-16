@@ -1,0 +1,241 @@
+package com.music.spotui.nativeaudio
+
+import app.myspoti.extensions.AudioStream
+import app.myspoti.extensions.TrackInfo
+import app.myspoti.host.android.Logbook
+import com.music.spotui.video.YouTubeSource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Request
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Fallback audio sources for the built-in source: when YouTube cannot answer (its bot check,
+ * a refused address, a video with no stream), the same third-party sources the "Solid Source"
+ * Myspoti extension uses are asked instead — jOOX and NetEase through GD Studio, JioSaavn and
+ * Audius. Only public, unauthenticated endpoints are used; a match must agree on the title,
+ * the artist and (when known) the length before anything plays.
+ *
+ * Ported from Solid Source by SolidSnake (MIT), https://gitlab.com/solidsnakeater/solid-source-myspoti.
+ */
+object SolidAudio {
+    private const val GD = "https://music-api.gdstudio.xyz/api.php"
+    private const val UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    /** The audio of [track] from a fallback source, or null when none has a safe match. Blocks (IO). */
+    fun resolve(track: TrackInfo): AudioStream? {
+        if (track.title.isBlank() || track.artist.isBlank()) return null
+        val out = joox(track) ?: netease(track) ?: jiosaavn(track) ?: audius(track)
+        out?.also { Logbook.log("audio builtin: ${track.title}: fallback ${it.source}") }
+        return out
+    }
+
+    // ── jOOX (through GD Studio) ──
+
+    private fun joox(t: TrackInfo): AudioStream? {
+        val rows = gdSearch("joox", "${t.title} ${t.artist}")
+        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") / 1000.0 }) ?: return null
+        val id = str(hit, "id") ?: return null
+        val url = gdUrl("joox", id) ?: return null
+        if (!safe(url) || !host(url, "joox.com")) return null
+        val head = range(url) ?: return null
+        val flac = head.size >= 4 && head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() && head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
+        return stream(url, if (flac) "flac" else "mp3", if (flac) "audio/flac" else "audio/mpeg", t, if (flac) "jOOX · FLAC" else "jOOX · MP3")
+    }
+
+    // ── NetEase (through GD Studio) ──
+
+    private fun netease(t: TrackInfo): AudioStream? {
+        val rows = gdSearch("netease", "${t.title} ${t.artist}")
+        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") / 1000.0 }) ?: return null
+        val id = str(hit, "id") ?: return null
+        val url = gdUrl("netease", id)?.let(::httpsMusic126) ?: return null
+        if (!safe(url) || !host(url, "music.126.net")) return null
+        val head = range(url) ?: return null
+        val flac = head.size >= 4 && head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() && head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
+        return stream(url, if (flac) "flac" else "mp3", if (flac) "audio/flac" else "audio/mpeg", t, if (flac) "NetEase · FLAC" else "NetEase · MP3")
+    }
+
+    // ── JioSaavn ──
+
+    private fun jiosaavn(t: TrackInfo): AudioStream? {
+        val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
+        val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&p=1&n=10&q=$q"
+        val root = json(url, mapOf(
+            "X-Forwarded-For" to "49.36.0.1", "X-Real-IP" to "49.36.0.1",
+            "Accept-Language" to "en-IN,en;q=0.9",
+        )) as? JsonObject ?: return null
+        val results = root["results"] as? JsonArray ?: return null
+        var match: Pair<String, Boolean>? = null
+        for (e in results) {
+            val o = e as? JsonObject ?: continue
+            val more = o["more_info"] as? JsonObject ?: continue
+            val rights = more["rights"] as? JsonObject
+            if (str(rights, "code") != "0") continue
+            val encrypted = str(more, "encrypted_media_url")?.takeIf { it.length <= 2048 } ?: continue
+            val artists = ((more["artistMap"] as? JsonObject)?.get("primary_artists") as? JsonArray)
+                ?.mapNotNull { (it as? JsonObject)?.let { a -> str(a, "name") } }.orEmpty()
+            if (!artistOk(artists, t)) continue
+            if (!titleOk(str(o, "title").orEmpty(), t.title)) continue
+            if (!durOk(t.durationMs, num(more, "duration") * 1000.0)) continue
+            if (match != null) { match = null; break } // more than one: not safe
+            match = encrypted to (str(more, "320kbps").equals("true", true))
+        }
+        val (cipher, high) = match ?: return null
+        val url2 = des(cipher) ?: return null
+        val secure = url2.replaceFirst(Regex("^http:"), "https:")
+        if (!safe(secure) || !host(secure, "saavncdn.com")) return null
+        var play = secure
+        var kbps = 0
+        if (high && Regex("_(96|160)\\.mp4").containsMatchIn(play)) { play = play.replace(Regex("_(96|160)\\.mp4"), "_320.mp4"); kbps = 320 }
+        else if (play.contains("_320.mp4")) kbps = 320
+        else if (play.contains("_160.mp4")) kbps = 160
+        else if (play.contains("_96.mp4")) kbps = 96
+        if (kbps == 0) return null
+        val head = range(play, extraBody = true) ?: return null
+        if (head.size < 8 || !(head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() && head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte())) return null
+        return stream(play, "aac", "audio/mp4", t, "JioSaavn · AAC ${kbps}k")
+    }
+
+    // ── Audius ──
+
+    private fun audius(t: TrackInfo): AudioStream? {
+        val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
+        val root = json("https://api.audius.co/v1/tracks/search?query=$q&limit=12") as? JsonObject ?: return null
+        val rows = root["data"] as? JsonArray ?: return null
+        for (e in rows) {
+            val o = e as? JsonObject ?: continue
+            if (bool(o, "is_streamable") != true || bool(o, "is_available") != true || bool(o, "is_stream_gated") == true) continue
+            val id = str(o, "id") ?: continue
+            val artist = (o["user"] as? JsonObject)?.let { str(it, "name") }.orEmpty()
+            if (!titleOk(str(o, "title").orEmpty(), t.title) || !artistOk(listOf(artist), t)) continue
+            if (!durOk(t.durationMs, num(o, "duration") * 1000.0)) continue
+            val stream = json("https://api.audius.co/v1/tracks/${java.net.URLEncoder.encode(id, "UTF-8")}/stream?no_redirect=true")
+            val u = str(stream as? JsonObject, "data") ?: continue
+            if (safe(u)) return stream(u, "mp3", "audio/mpeg", t, "Audius")
+        }
+        return null
+    }
+
+    // ── Matching ──
+
+    private fun titleOk(candidate: String, title: String): Boolean =
+        normCore(candidate) == normCore(title) || (normCore(title).length >= 4 && normCore(candidate).startsWith(normCore(title)))
+
+    private fun artistOk(candidates: List<String>, t: TrackInfo): Boolean {
+        val wanted = (t.artists.ifEmpty { listOf(t.artist) }).map(::fold).filter { it.length > 2 }
+        val got = candidates.map(::fold).filter { it.isNotEmpty() }
+        if (wanted.isEmpty() || got.isEmpty()) return false
+        return wanted.any { w -> got.any { g -> g == w || (w.length >= 4 && g.contains(w)) || (g.length >= 4 && w.contains(g)) } }
+    }
+
+    private fun durOk(trackMs: Long, candidateMs: Double): Boolean {
+        if (trackMs <= 0 || candidateMs <= 0.0) return true
+        return kotlin.math.abs(trackMs - candidateMs) <= 4000.0
+    }
+
+    private fun normCore(s: String): String = fold(
+        s.replace(Regex("""(?i)\s*[\(\[]\s*(feat|ft|with|official|audio|video|remaster(ed)?|live|version|explicit)[^)\]]*[\)\]]"""), " ")
+            .substringBefore(" feat.").substringBefore(" ft.").substringBefore(" (feat").substringBefore(" [feat"),
+    )
+
+    private fun fold(s: String): String = java.text.Normalizer
+        .normalize(s.lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+        .replace(Regex("""\p{M}+"""), "")
+        .replace("&", "and").replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+
+    // ── HTTP ──
+
+    private fun gdSearch(source: String, query: String): List<JsonObject> {
+        val url = "$GD?" + form(mapOf("types" to "search", "source" to source, "name" to query, "count" to "10", "pages" to "1"))
+        return (json(url) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+    }
+
+    private fun gdUrl(source: String, id: String): String? {
+        val url = "$GD?" + form(mapOf("types" to "url", "source" to source, "id" to id, "br" to "999"))
+        val root = json(url) as? JsonObject ?: return null
+        return str(root, "url")?.takeIf { it.startsWith("https://") }
+    }
+
+    private fun json(url: String, headers: Map<String, String> = emptyMap()): JsonElement? = runCatching {
+        val b = Request.Builder().url(url).header("User-Agent", UA)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        com.music.spotui.data.offline.InterruptibleHttp.read(YouTubeSource.http.newCall(b.build())) {
+            if (!it.isSuccessful) null else json.parseToJsonElement(it.body?.string().orEmpty())
+        }
+    }.getOrNull()
+
+    /** The first bytes of [url] (a Range read), null when it does not answer 206. */
+    private fun range(url: String, extraBody: Boolean = false): ByteArray? = runCatching {
+        val b = Request.Builder().url(url).header("Range", "bytes=0-63").header("User-Agent", UA)
+        YouTubeSource.http.newCall(b.build()).execute().use { r ->
+            if (r.code != 206) return@use null
+            if (extraBody) r.peekBody(128).bytes() else r.peekBody(64).bytes()
+        }
+    }.getOrNull()
+
+    private fun stream(url: String, codec: String, mime: String, t: TrackInfo, source: String) = AudioStream(
+        url = url, headers = emptyMap(), mimeType = mime,
+        durationMs = t.durationMs.takeIf { it > 0 }, providerId = null, manifest = null,
+        expiresInMs = null, bitDepth = null, sampleRate = null, codec = codec, source = source,
+    )
+
+    private fun safe(u: String): Boolean =
+        u.startsWith("https://") && !u.contains(' ') && !u.contains('\\')
+
+    private fun host(u: String, suffix: String): Boolean =
+        Regex("^https://([^/?#]+)", RegexOption.IGNORE_CASE).find(u)?.groupValues?.get(1)
+            ?.substringBefore(':')?.let { it.equals(suffix, true) || it.endsWith(".$suffix", true) } == true
+
+    private fun httpsMusic126(u: String): String =
+        if (Regex("^http://([a-z0-9-]+\\.)*music\\.126\\.net", RegexOption.IGNORE_CASE).containsMatchIn(u))
+            u.replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "https:").replace(":80/", "/")
+        else u
+
+    /** JioSaavn's address is DES-ECB encrypted with the public web key, as the extension reads it. */
+    private fun des(encrypted: String): String? = runCatching {
+        val key = SecretKeySpec("38346591".toByteArray(Charsets.UTF_8), "DES")
+        val cipher = Cipher.getInstance("DES/ECB/PKCS5Padding").apply { init(Cipher.DECRYPT_MODE, key) }
+        val bytes = Base64.getDecoder().decode(encrypted)
+        String(cipher.doFinal(bytes), Charsets.UTF_8).trim()
+    }.getOrNull()
+
+    private fun form(values: Map<String, String>): String =
+        values.entries.joinToString("&") { (k, v) -> "$k=" + java.net.URLEncoder.encode(v, "UTF-8") }
+
+    private fun pick(
+        items: List<JsonObject>,
+        track: TrackInfo,
+        title: (JsonObject) -> String,
+        artists: (JsonObject) -> List<String>,
+        durationSec: (JsonObject) -> Double,
+    ): JsonObject? {
+        var hit: JsonObject? = null
+        for (o in items) {
+            val name = title(o)
+            if (name.isBlank() || !titleOk(name, track.title)) continue
+            if (!artistOk(artists(o), track) || !durOk(track.durationMs, durationSec(o) * 1000.0)) continue
+            if (hit != null) return null // more than one safe match: nothing chosen
+            hit = o
+        }
+        return hit
+    }
+
+    private fun str(o: JsonObject?, k: String): String? =
+        (o?.get(k) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun num(o: JsonObject?, k: String): Double =
+        (o?.get(k) as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0
+
+    private fun bool(o: JsonObject?, k: String): Boolean? =
+        (o?.get(k) as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+
+    private fun arr(o: JsonObject?, k: String): List<String> =
+        (o?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+}

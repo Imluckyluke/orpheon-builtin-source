@@ -180,8 +180,10 @@ object BuiltinAudio {
         }
         val now = System.currentTimeMillis()
         if (now < botBlockedUntil) {
-            Logbook.log("audio builtin: ${track.title}: YouTube bot-check cooldown, ${(botBlockedUntil - now) / 1000}s left")
-            return@runInterruptible null
+            // YouTube is bot-checked for now: the third-party fallbacks are asked instead.
+            val fallback = runCatching { SolidAudio.resolve(track) }.getOrNull()?.also { cache[k] = Hit(it) }
+            if (fallback == null) Logbook.log("audio builtin: ${track.title}: YouTube bot-check cooldown, ${(botBlockedUntil - now) / 1000}s left, no fallback")
+            return@runInterruptible fallback
         }
         val avoid = if (fresh) lastPicked[k] else null
         val t0 = now
@@ -193,18 +195,30 @@ object BuiltinAudio {
             Logbook.log("audio builtin: ${track.title}: FAILED ${t.javaClass.simpleName}: ${t.message}")
             null
         }
+        // YouTube had nothing (blocked, no stream, no match): the Solid Source fallbacks.
+        var s2 = s
+        if (s2 == null && track.title.isNotBlank() && track.artist.isNotBlank()) {
+            val fallback = try {
+                SolidAudio.resolve(track)
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                Logbook.log("audio builtin: fallback ${track.title}: ${t.javaClass.simpleName}: ${t.message}")
+                null
+            }
+            if (fallback != null) { s2 = fallback; lastError = null }
+        }
         val ms = System.currentTimeMillis() - t0
-        if (s != null) {
-            cache[k] = Hit(s)
-            lastPicked[k] = Last(s.url, s.mimeType)
+        if (s2 != null) {
+            cache[k] = Hit(s2)
+            lastPicked[k] = Last(s2.url, s2.mimeType)
             evict()
             lastError = null
-            s.expiresInMs?.let { left -> if (left > EXPIRE_MARGIN_MS) save(k, s, System.currentTimeMillis() + left) }
-            Logbook.log("audio builtin: ${track.title}: ${s.source}${if (fresh) " (fresh)" else ""} ($ms ms)")
+            s2.expiresInMs?.let { left -> if (left > EXPIRE_MARGIN_MS) save(k, s2, System.currentTimeMillis() + left) }
+            Logbook.log("audio builtin: ${track.title}: ${s2.source}${if (fresh) " (fresh)" else ""} ($ms ms)")
         } else {
             Logbook.log("audio builtin: ${track.title}: nothing playable ($ms ms${lastError?.let { ", $it" } ?: ""})")
         }
-        s
+        s2
     }
 
     /** The best file for a download of [track] (an M4A stream: the app checks its length, then keeps it). */
