@@ -13,6 +13,7 @@ import com.music.spotui.di.CurrentSongState
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,7 +63,8 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     fun startRadioFromSong(song: SongsModel) {
         currentSongState.updateQueue(listOf(song))
         val seed = song.spotifyTrackId
-        if (seed.isBlank()) return
+        // A song from the built-in source's own search has no Spotify id for recommendations.
+        if (seed.isBlank() || seed.startsWith("yt_")) return
         viewModelScope.launch(Dispatchers.IO) {
             val recs = repository.provideRecommendations(listOf(seed))
             val current = currentSongState.queue.value
@@ -89,21 +91,58 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(300) // the debounce: a result per pause in typing, not per letter
-            var last: SearchResults? = null
-            repository.searchEverything(query).collect { result ->
-                // While the next results load, the last ones stay on screen.
-                val keep = result is Response.Loading && (_results.value as? Response.Success)?.data?.let { it != SearchResults() } == true
-                if (!keep) _results.value = result
-                if (result is Response.Success) last = result.data
-                // Keep the legacy songs flow in sync for any remaining consumers.
-                _songs.value = when (result) {
-                    is Response.Success -> Response.Success(result.data.songs)
-                    is Response.Error -> Response.Error(result.error)
-                    is Response.Loading -> Response.Loading()
+            var meta: SearchResults? = null
+            var metaError: String? = null
+            var ytSongs: List<SongsModel>? = null
+            var lastPublished: SearchResults? = null
+            // What the screen sees: the stream source's own results (playable) before the
+            // metadata provider's, merged as each side answers.
+            fun publish() {
+                val base = meta
+                val yt = ytSongs.orEmpty()
+                val merged = when {
+                    base != null -> base.copy(songs = (yt + base.songs).distinctBy { it.spotifyTrackId.ifBlank { it.url } })
+                    yt.isNotEmpty() -> SearchResults(songs = yt)
+                    else -> null
+                } ?: return
+                if (merged == lastPublished) return
+                lastPublished = merged
+                _results.value = Response.Success(merged)
+                _songs.value = Response.Success(merged.songs)
+            }
+            coroutineScope {
+                // Our own stream source (YouTube) searched alongside the metadata provider.
+                launch(Dispatchers.IO) {
+                    ytSongs = try {
+                        com.music.spotui.nativeaudio.BuiltinAudio.searchSongs(query, 20)
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        emptyList()
+                    }
+                    if (meta != null || metaError != null || ytSongs.orEmpty().isNotEmpty()) publish()
+                }
+                launch(Dispatchers.IO) {
+                    repository.searchEverything(query).collect { result ->
+                        when (result) {
+                            is Response.Success -> { meta = result.data; metaError = null; publish() }
+                            is Response.Error -> {
+                                metaError = result.error
+                                if (ytSongs == null) {
+                                    _results.value = result
+                                    _songs.value = Response.Error(result.error)
+                                } else publish()
+                            }
+                            is Response.Loading -> if (meta == null && ytSongs == null) {
+                                _results.value = Response.Loading()
+                                _songs.value = Response.Loading()
+                            }
+                        }
+                    }
                 }
             }
             // Only a search that ran to its end (not one cut by the next letter, nor an error) is remembered.
-            last?.let { RecentSearches.put(query, it) }
+            lastPublished?.let { RecentSearches.put(query, it) }
         }
     }
 

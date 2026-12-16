@@ -4,6 +4,7 @@ import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.DownloadFile
 import app.myspoti.extensions.TrackInfo
 import app.myspoti.host.android.Logbook
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.video.MusicVideoController
 import com.music.spotui.video.YouTubeSource
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,41 @@ object BuiltinAudio {
     /** The built-in source is always available (its resolver says when it has nothing). */
     fun available(): Boolean = true
 
-    private fun key(t: TrackInfo) = "${t.title}\u0000${t.artist}\u0000${t.durationMs}"
+    private fun key(t: TrackInfo) = "${t.id}\u0000${t.title}\u0000${t.artist}\u0000${t.durationMs}"
+
+    /** The YouTube video id of a song that came from the built-in source's own search ("yt_<id>"). */
+    private fun directVideoId(track: TrackInfo): String? =
+        track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")?.takeIf { it.isNotBlank() }
+
+    /**
+     * Search results for the app's search screen, from YouTube Music's songs and then videos:
+     * each plays through the built-in source by its own video id (no Spotify match needed).
+     */
+    suspend fun searchSongs(query: String, limit: Int = 20): List<SongsModel> = runInterruptible(Dispatchers.IO) {
+        if (query.isBlank()) return@runInterruptible emptyList()
+        val hits = runCatching { YouTubeSource.searchSongs(query, limit) }.getOrElse {
+            Logbook.log("audio builtin: search \"$query\" failed: ${it.javaClass.simpleName}: ${it.message}")
+            return@runInterruptible emptyList()
+        }
+        hits.mapNotNull { h ->
+            val vid = YouTubeSource.videoId(h.url) ?: return@mapNotNull null
+            SongsModel(
+                id = ("yt_$vid").hashCode(),
+                title = h.name,
+                album = "YouTube",
+                singer = h.uploader.ifBlank { "YouTube" },
+                coverUri = "https://i.ytimg.com/vi/$vid/mqdefault.jpg",
+                url = "spotify:track:yt_$vid",
+                spotifyTrackId = "yt_$vid",
+                explicit = false,
+                durationMs = (h.durationSec.coerceAtLeast(0) * 1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                albumId = "",
+                addedAt = "",
+                playable = true,
+                artistIds = emptyList(),
+            )
+        }
+    }
 
     private fun prefs() = com.music.spotui.di.Graph.app.getSharedPreferences(SAVED_PREFS, 0)
 
@@ -160,9 +195,75 @@ object BuiltinAudio {
         )
     }
 
+    /**
+     * Resolves one YouTube watch URL to the best playable audio stream: fetches its info (retried
+     * once on a transient failure), picks M4A / AAC first and then any other audio stream.
+     */
+    private fun streamFor(hitUrl: String, how: String, label: String, startedAt: Long): Pair<AudioStream?, String?> {
+        val ti = System.currentTimeMillis()
+        var info: org.schabi.newpipe.extractor.stream.StreamInfo? = null
+        var infoErr: Throwable? = null
+        for (attempt in 0 until 2) {
+            if (attempt > 0) Thread.sleep(400)
+            try {
+                info = YouTubeSource.info(hitUrl)
+                infoErr = null
+                break
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                infoErr = t
+            }
+        }
+        if (info == null) {
+            val failure = "info ${infoErr?.javaClass?.simpleName}: ${infoErr?.message}"
+            Logbook.log("audio builtin: info failed for $hitUrl ($how, ${System.currentTimeMillis() - ti} ms): $failure")
+            return null to failure
+        }
+        val streams = info.audioStreams.orEmpty().filter { !it.content.isNullOrBlank() }
+        if (streams.isEmpty()) {
+            val failure = "no audio stream in $hitUrl (videoStreams=${info.videoStreams.orEmpty().size})"
+            Logbook.log("audio builtin: $failure ($how, ${System.currentTimeMillis() - ti} ms)")
+            return null to failure
+        }
+        // M4A (AAC) first: it plays everywhere; any other audio stream (Opus/WebM) second.
+        val m4a = streams.filter { it.format == MediaFormat.M4A }
+        val pick = m4a.filter { it.averageBitrate in 1..320 }.maxByOrNull { it.averageBitrate }
+            ?: m4a.maxByOrNull { it.averageBitrate }
+            ?: streams.maxByOrNull { it.averageBitrate }
+            ?: return null to "no audio stream picked"
+        val headers = MusicVideoController.streamHeaders(pick.content)
+        val kbps = pick.averageBitrate.takeIf { it > 0 }
+        val isM4a = pick.format == MediaFormat.M4A
+        val expireAt = urlExpireAt(pick.content)
+        val now = System.currentTimeMillis()
+        val expiresInMs = expireAt.takeIf { it > now + EXPIRE_MARGIN_MS }?.let { (it - now).coerceAtMost(KEEP_MS) }
+        Logbook.log("audio builtin: streams=${streams.size} picked=${pick.format}/$kbps/${pick.itag} header=${headers.keys} info=${now - ti} ms total=${now - startedAt} ms ($label)")
+        return AudioStream(
+            url = pick.content,
+            headers = headers,
+            mimeType = if (isM4a) "audio/mp4" else "audio/webm",
+            durationMs = info.duration.coerceAtLeast(0) * 1000,
+            providerId = null,
+            manifest = null,
+            expiresInMs = expiresInMs,
+            bitDepth = null,
+            sampleRate = null,
+            codec = if (isM4a) "aac" else "opus",
+            source = if (kbps != null) "YouTube · $kbps kbps" else "YouTube",
+        ) to null
+    }
+
     private fun lookup(track: TrackInfo): AudioStream? {
-        val label = "${track.title} — ${track.artist} (${track.durationMs} ms)"
         val t0 = System.currentTimeMillis()
+        val label = "${track.title} — ${track.artist} (${track.durationMs} ms)"
+        val direct = directVideoId(track)
+        if (direct != null) {
+            val url = "https://www.youtube.com/watch?v=$direct"
+            Logbook.log("audio builtin: direct YouTube $direct for $label")
+            val (stream, failure) = streamFor(url, "direct", label, t0)
+            if (stream == null) lastError = failure
+            return stream
+        }
         val seen = HashSet<String>()
         val candidates = ArrayList<Pair<YouTubeSource.Hit, String>>()
         fun add(h: YouTubeSource.Hit?, how: String) {
@@ -193,57 +294,9 @@ object BuiltinAudio {
             candidates.take(4).joinToString(" | ") { "${it.second} \"${it.first.name}\" by ${it.first.uploader} (${it.first.durationSec}s)" })
         var lastFailure: String? = null
         for ((hit, how) in candidates.take(4)) {
-            val ti = System.currentTimeMillis()
-            var info: org.schabi.newpipe.extractor.stream.StreamInfo? = null
-            var infoErr: Throwable? = null
-            for (attempt in 0 until 2) {
-                if (attempt > 0) Thread.sleep(400)
-                try {
-                    info = YouTubeSource.info(hit.url)
-                    infoErr = null
-                    break
-                } catch (t: Throwable) {
-                    if (t is kotlinx.coroutines.CancellationException) throw t
-                    infoErr = t
-                }
-            }
-            if (info == null) {
-                lastFailure = "info ${infoErr?.javaClass?.simpleName}: ${infoErr?.message}"
-                Logbook.log("audio builtin: info failed for ${hit.url} ($how, ${System.currentTimeMillis() - ti} ms): $lastFailure")
-                continue
-            }
-            val streams = info.audioStreams.orEmpty().filter { !it.content.isNullOrBlank() }
-            if (streams.isEmpty()) {
-                lastFailure = "no audio stream in ${hit.url} (videoStreams=${info.videoStreams.orEmpty().size})"
-                Logbook.log("audio builtin: $lastFailure ($how, ${System.currentTimeMillis() - ti} ms)")
-                continue
-            }
-            // M4A (AAC) first: it plays everywhere; any other audio stream (Opus/WebM) second.
-            val m4a = streams.filter { it.format == MediaFormat.M4A }
-            val pick = m4a.filter { it.averageBitrate in 1..320 }.maxByOrNull { it.averageBitrate }
-                ?: m4a.maxByOrNull { it.averageBitrate }
-                ?: streams.maxByOrNull { it.averageBitrate }
-                ?: continue
-            val headers = MusicVideoController.streamHeaders(pick.content)
-            val kbps = pick.averageBitrate.takeIf { it > 0 }
-            val isM4a = pick.format == MediaFormat.M4A
-            val expireAt = urlExpireAt(pick.content)
-            val now = System.currentTimeMillis()
-            val expiresInMs = expireAt.takeIf { it > now + EXPIRE_MARGIN_MS }?.let { (it - now).coerceAtMost(KEEP_MS) }
-            Logbook.log("audio builtin: streams=${streams.size} picked=${pick.format}/$kbps/${pick.itag} header=${headers.keys} info=${now - ti} ms total=${now - t0} ms")
-            return AudioStream(
-                url = pick.content,
-                headers = headers,
-                mimeType = if (isM4a) "audio/mp4" else "audio/webm",
-                durationMs = info.duration.coerceAtLeast(0) * 1000,
-                providerId = null,
-                manifest = null,
-                expiresInMs = expiresInMs,
-                bitDepth = null,
-                sampleRate = null,
-                codec = if (isM4a) "aac" else "opus",
-                source = if (kbps != null) "YouTube · $kbps kbps" else "YouTube",
-            )
+            val (stream, failure) = streamFor(hit.url, how, label, t0)
+            if (stream != null) return stream
+            lastFailure = failure
         }
         lastFailure?.let { Logbook.log("audio builtin: every candidate failed for $label: $it") }
         return null

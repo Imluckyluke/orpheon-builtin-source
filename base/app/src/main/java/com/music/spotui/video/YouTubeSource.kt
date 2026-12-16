@@ -191,6 +191,20 @@ object YouTubeSource {
             .take(4)
     }
 
+    /**
+     * Search results from YouTube for the built-in source's own search: YouTube Music's songs
+     * first, then other videos, playable ones only (a known length, not a multi-hour mix).
+     */
+    fun searchSongs(query: String, limit: Int = 20): List<Hit> {
+        checkInterrupted()
+        val music = runCatching { search(query, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
+        val videos = if (music.size >= limit) emptyList() else runCatching { search(query, YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
+        return (music + videos)
+            .filter { it.durationSec in 1..7200 && it.name.isNotBlank() && videoId(it.url) != null }
+            .distinctBy { videoId(it.url) }
+            .take(limit)
+    }
+
     /** Completed metadata is shared read-only; never mutate its streams or the returned StreamInfo. */
     fun info(url: String, fresh: Boolean = false): StreamInfo {
         checkInterrupted()
