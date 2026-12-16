@@ -1,0 +1,27 @@
+name: Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: base
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-37.0 build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Probe NewPipeExtractor
+        run: ./gradlew :app:testDebugUnitTest --tests "com.music.spotui.nativeaudio.NewPipeProbeTest" -i --stacktrace 2>&1 | grep -E "PROBE|FAILED|BUILD|Exception" | head -80
