@@ -85,7 +85,16 @@ object ExtensionAudio {
         known[trackId] = Known(stream)
         answers.intValue++
         Saved.put(trackId, stream)
+        // No full source had it: tell the user the 30-second preview is what plays.
+        if (stream.source?.contains("preview", ignoreCase = true) == true && previewNotice.add(trackId)) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(com.music.spotui.di.Graph.app, app.myspoti.engine.R.string.lyrics_preview_notice, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
     }
+
+    /** One preview notice per song, not on every seek/replay. */
+    private val previewNotice = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * The last few answers, kept on disk with when they came: an app relaunched within their life

@@ -44,6 +44,7 @@
     <string name="lyrics_share_text">Share text</string>
     <string name="lyrics_share_card_failed">Couldn\'t make the card</string>
     <string name="lyrics_share_instagram_missing">Instagram is not installed</string>
+    <string name="lyrics_preview_notice">No full source: playing a 30-second preview</string>
     <string name="lyrics_romanization">Show romanization</string>
     <string name="lyrics_romanize">Romanize</string>
     <string name="lyrics_other_source">Try another source</string>

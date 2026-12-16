@@ -169,19 +169,22 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     private fun songKey(s: SongsModel): String = fold(s.title) + "|" + fold(s.singer.substringBefore(',').trim())
 
     /**
-     * [originals] (the catalog's rows) as they are, then [extra] (the stream source's own
-     * results) without the recordings already there (same folded title and lead artist) and
-     * only up to [EXTRA_SONGS], so originals stay on top without drowning them.
+     * The stream source's own results ([extra], which always have a playable source) first, then
+     * the metadata catalog's rows that no stream source result already covers. A catalog row only
+     * says the recording exists; it may end in a preview, so the playable one leads.
      */
     private fun mergeSongs(originals: List<SongsModel>, extra: List<SongsModel>): List<SongsModel> {
         val out = ArrayList<SongsModel>(originals.size + extra.size)
         val seen = HashSet<String>()
-        for (s in originals) { out += s; seen.add(songKey(s)) }
         var added = 0
         for (s in extra) {
             if (added >= EXTRA_SONGS) break
             val k = songKey(s)
             if (k == "|" || seen.add(k)) { out += s; added++ }
+        }
+        for (s in originals) {
+            val k = songKey(s)
+            if (k == "|" || seen.add(k)) out += s
         }
         return out
     }
