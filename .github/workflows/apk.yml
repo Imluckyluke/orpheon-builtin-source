@@ -43,7 +43,7 @@ jobs:
           echo "MYSPOTI_KEY_PASSWORD=builtinaudio" >> "$GITHUB_ENV"
 
       - name: Assemble release APK
-        run: ./gradlew :app:assembleRelease -PappVersionName=1.0.0-builtin.13 -PappVersionCode=213 -PoverDev --stacktrace
+        run: ./gradlew :app:assembleRelease -PappVersionName=1.0.0-builtin.14 -PappVersionCode=214 -PoverDev --stacktrace
 
       - name: Verify signature
         run: |

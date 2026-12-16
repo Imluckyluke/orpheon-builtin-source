@@ -31,8 +31,27 @@ object SolidAudio {
     /** The audio of [track] from a fallback source, or null when none has a safe match. Blocks (IO). */
     fun resolve(track: TrackInfo): AudioStream? {
         if (track.title.isBlank() || track.artist.isBlank()) return null
-        val out = joox(track) ?: netease(track) ?: soundcloud(track) ?: jiosaavn(track) ?: audius(track) ?: preview(track)
+        val out = source("jOOX", track) { joox(track) }
+            ?: source("NetEase", track) { netease(track) }
+            ?: source("SoundCloud", track) { soundcloud(track) }
+            ?: source("JioSaavn", track) { jiosaavn(track) }
+            ?: source("Audius", track) { audius(track) }
+            ?: source("preview", track) { preview(track) }
         out?.also { Logbook.log("audio builtin: ${track.title}: fallback ${it.source}") }
+        return out
+    }
+
+    /** One fallback source, its result and its time in the log (diagnostics without guessing). */
+    private inline fun source(name: String, track: TrackInfo, block: () -> AudioStream?): AudioStream? {
+        val t0 = System.currentTimeMillis()
+        val out = try {
+            block()
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Logbook.log("audio builtin: fallback $name ${track.title}: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
+        Logbook.log("audio builtin: fallback $name ${track.title}: ${out?.source ?: "no match"} (${System.currentTimeMillis() - t0} ms)")
         return out
     }
 
@@ -123,6 +142,7 @@ object SolidAudio {
         val root = json("https://api-v2.soundcloud.com/search/tracks?q=$q&client_id=$cid&limit=15") as? JsonObject ?: return null
         val rows = root["collection"] as? JsonArray ?: return null
         var hit: JsonObject? = null
+        var bestDelta = Long.MAX_VALUE
         for (e in rows) {
             val o = e as? JsonObject ?: continue
             if (bool(o, "streamable") != true) continue
@@ -131,8 +151,8 @@ object SolidAudio {
             val artist = (o["user"] as? JsonObject)?.let { str(it, "username") }.orEmpty()
             if (!titleOk(str(o, "title").orEmpty(), t.title) || !artistOk(listOf(artist), t)) continue
             if (!durOk(t.durationMs, num(o, "duration"))) continue
-            if (hit != null) return null // more than one: not safe
-            hit = o
+            val delta = if (t.durationMs > 0) kotlin.math.abs(t.durationMs - num(o, "duration").toLong()) else 0L
+            if (delta < bestDelta) { bestDelta = delta; hit = o }
         }
         val track = hit ?: return null
         val auth = str(track, "track_authorization")

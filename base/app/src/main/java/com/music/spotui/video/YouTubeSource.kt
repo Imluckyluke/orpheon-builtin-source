@@ -42,6 +42,8 @@ object YouTubeSource {
 
     val http: OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
+        // A VPN's fake DNS answering youtube.com with a local, closed address is bypassed here.
+        .dns(YouTubeDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
