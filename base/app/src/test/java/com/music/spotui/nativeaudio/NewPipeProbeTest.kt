@@ -73,13 +73,14 @@ class NewPipeProbeTest {
                         "ios" -> hash.getMethod("getIosPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java, Class.forName("org.schabi.newpipe.extractor.services.youtube.PoTokenResult"))
                         else -> hash.getMethod("getAndroidReelPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java)
                     }
-                    val args = if (cname == "ios") arrayOf(cc, loc, id, c) else arrayOf(cc, loc, id, c)
+                    val args: Array<Any?> = if (cname == "ios") arrayOf(cc, loc, id, c, null) else arrayOf(cc, loc, id, c)
                     val raw = try {
                         method.invoke(null, *args)
                     } catch (e: java.lang.reflect.InvocationTargetException) {
                         throw e.targetException
                     }
-                    val pr = json.parseToJsonElement(raw.toString()) as kotlinx.serialization.json.JsonObject
+                    val str = Class.forName("com.grack.nanojson.JsonWriter").getMethod("string", Any::class.java).invoke(null, raw) as String
+                    val pr = json.parseToJsonElement(str) as kotlinx.serialization.json.JsonObject
                     val ps = pr["playabilityStatus"] as? kotlinx.serialization.json.JsonObject
                     println("PROBE3 $id $cname status=${ps?.get("status")} reason=${ps?.get("reason")?.toString()?.take(80)}")
                     val sd = pr["streamingData"] as? kotlinx.serialization.json.JsonObject
