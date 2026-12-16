@@ -97,7 +97,7 @@ object SolidAudio {
 
     private fun deezerPreview(t: TrackInfo): AudioStream? {
         val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
-        val root = json("https://api.deezer.com/search/track?q=$q&limit=12") as? JsonObject ?: return null
+        val root = json("https://api.deezer.com/search/track?q=$q&limit=12", label = "preview Deezer") as? JsonObject ?: return null
         val rows = root["data"] as? JsonArray ?: return null
         var hit: JsonObject? = null
         for (e in rows) {
@@ -116,7 +116,7 @@ object SolidAudio {
 
     private fun itunesPreview(t: TrackInfo): AudioStream? {
         val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
-        val root = json("https://itunes.apple.com/search?term=$q&entity=song&limit=12&country=US") as? JsonObject ?: return null
+        val root = json("https://itunes.apple.com/search?term=$q&entity=song&limit=12&country=US", label = "preview iTunes") as? JsonObject ?: return null
         val rows = root["results"] as? JsonArray ?: return null
         var hit: JsonObject? = null
         for (e in rows) {
@@ -139,7 +139,7 @@ object SolidAudio {
     private fun soundcloud(t: TrackInfo): AudioStream? {
         val cid = scClientId() ?: return null
         val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
-        val root = json("https://api-v2.soundcloud.com/search/tracks?q=$q&client_id=$cid&limit=15") as? JsonObject ?: return null
+        val root = json("https://api-v2.soundcloud.com/search/tracks?q=$q&client_id=$cid&limit=15", label = "SoundCloud search") as? JsonObject ?: return null
         val rows = root["collection"] as? JsonArray ?: return null
         var hit: JsonObject? = null
         var bestDelta = Long.MAX_VALUE
@@ -178,14 +178,16 @@ object SolidAudio {
         val sep = if (base.contains('?')) '&' else '?'
         var u = base + sep + "client_id=" + java.net.URLEncoder.encode(cid, "UTF-8")
         if (!auth.isNullOrBlank()) u += "&track_authorization=" + java.net.URLEncoder.encode(auth, "UTF-8")
-        val root = json(u) as? JsonObject ?: return null
+        val root = json(u, label = "SoundCloud stream") as? JsonObject ?: return null
         return str(root, "url")?.takeIf { it.startsWith("https://") }
     }
 
     private fun scClientId(): String? {
         val now = System.currentTimeMillis()
         scClient?.let { if (now - scClientAt < 6 * 3_600_000L) return it }
-        val html = body("https://soundcloud.com/") ?: return null
+        // A client_id seen in the wild, kept as fallback when the page cannot be read.
+        val known = "7TU25ksePHAUljYcNwlDpH2HcSuW6ILQ"
+        val html = body("https://soundcloud.com/") ?: return known.also { scClient = it; scClientAt = now }
         val scripts = Regex("""src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)""""")
             .findAll(html).map { it.groupValues[1] }.take(12).toList()
         for (s in scripts) {
@@ -194,9 +196,12 @@ object SolidAudio {
                 ?: Regex("""client_id=([a-zA-Z0-9]{32})""").find(js)
             val id = m?.groupValues?.get(1) ?: continue
             scClient = id; scClientAt = now
+            Logbook.log("audio builtin: SoundCloud client id from page")
             return id
         }
-        return null
+        Logbook.log("audio builtin: SoundCloud client id not found, using the known one")
+        scClient = known; scClientAt = now
+        return known
     }
 
     // ── JioSaavn ──
@@ -295,24 +300,30 @@ object SolidAudio {
         val key = "$source\u0000$query"
         gdCache[key]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.let { return it.second }
         val url = "$GD?" + form(mapOf("types" to "search", "source" to source, "name" to query, "count" to "10", "pages" to "1"))
-        val out = (json(url) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val out = (json(url, label = "GD $source search") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
         if (out.isNotEmpty()) gdCache[key] = System.currentTimeMillis() to out
         return out
     }
 
     private fun gdUrl(source: String, id: String): String? {
         val url = "$GD?" + form(mapOf("types" to "url", "source" to source, "id" to id, "br" to "999"))
-        val root = json(url) as? JsonObject ?: return null
+        val root = json(url, label = "GD $source url") as? JsonObject ?: return null
         return str(root, "url")?.takeIf { it.startsWith("https://") }
     }
 
-    private fun json(url: String, headers: Map<String, String> = emptyMap()): JsonElement? = runCatching {
+    private fun json(url: String, headers: Map<String, String> = emptyMap(), label: String? = null): JsonElement? = runCatching {
         val b = Request.Builder().url(url).header("User-Agent", UA)
         headers.forEach { (k, v) -> b.header(k, v) }
         com.music.spotui.data.offline.InterruptibleHttp.read(YouTubeSource.http.newCall(b.build())) {
-            if (!it.isSuccessful) null else json.parseToJsonElement(it.body?.string().orEmpty())
+            if (!it.isSuccessful) {
+                if (label != null) Logbook.log("audio builtin: fallback $label HTTP ${it.code}")
+                null
+            } else json.parseToJsonElement(it.body?.string().orEmpty())
         }
-    }.getOrNull()
+    }.getOrElse {
+        if (label != null) Logbook.log("audio builtin: fallback $label ${it.javaClass.simpleName}: ${it.message}")
+        null
+    }
 
     private fun body(url: String, headers: Map<String, String> = emptyMap()): String? = runCatching {
         val b = Request.Builder().url(url).header("User-Agent", UA)

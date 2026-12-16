@@ -1,6 +1,7 @@
 package com.music.spotui.video
 
 import com.music.spotui.data.offline.InterruptibleHttp
+import app.myspoti.host.android.Logbook
 
 import android.util.Log
 import okhttp3.OkHttpClient
@@ -315,7 +316,10 @@ object YouTubeSource {
         checkInterrupted()
         val tokens = runCatching {
             com.music.spotui.nativeaudio.potoken.NewPipePoTokenGenerator().getWebClientPoToken(videoId)
-        }.getOrNull() ?: return emptyList()
+        }.getOrElse {
+            Logbook.log("audio builtin: client web_pot token failed: ${it.javaClass.simpleName}: ${it.message}")
+            null
+        } ?: return emptyList()
         val loc = Locale.getDefault()
         val sigTs = runCatching {
             org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
@@ -351,7 +355,7 @@ object YouTubeSource {
         val root = Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(text) as? JsonObject ?: return emptyList()
         val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.content
         if (status != "OK") {
-            if (status != null) Log.w(TAG, "WEB poToken $videoId: $status")
+            Logbook.log("audio builtin: client web_pot $videoId: ${status ?: "no status"}")
             return emptyList()
         }
         val formats = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray)
@@ -445,7 +449,7 @@ object YouTubeSource {
             .parseToJsonElement(text) as? JsonObject ?: return emptyList()
         val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.content
         if (status != "OK") {
-            if (status != null) Log.w(TAG, "ANDROID_VR $videoId: $status")
+            if (status != null) Logbook.log("audio builtin: client android_vr $videoId: $status")
             return emptyList()
         }
         val formats = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray)
@@ -529,10 +533,20 @@ object YouTubeSource {
 
         val allOut = ArrayList<ClientAudio>()
         // The Oculus client first: it answers where the others are bot-checked, with plain URLs.
-        runCatching { androidVrStreams(videoId) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { allOut += it }
+        val vr = runCatching { androidVrStreams(videoId) }.getOrElse { t ->
+            Logbook.log("audio builtin: client android_vr failed: ${t.javaClass.simpleName}: ${t.message}"); emptyList()
+        }
+        Logbook.log("audio builtin: client android_vr $videoId: ${vr.size} stream(s)")
+        if (vr.isNotEmpty()) allOut += vr
         // The web client with an on-device BotGuard poToken: what YouTube's own site uses.
         // Only when the Oculus client had nothing, so a working path does not mint tokens.
-        if (allOut.isEmpty()) runCatching { webStreams(videoId) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { allOut += it }
+        if (allOut.isEmpty()) {
+            val web = runCatching { webStreams(videoId) }.getOrElse { t ->
+                Logbook.log("audio builtin: client web_pot failed: ${t.javaClass.simpleName}: ${t.message}"); emptyList()
+            }
+            Logbook.log("audio builtin: client web_pot $videoId: ${web.size} stream(s)")
+            if (web.isNotEmpty()) allOut += web
+        }
         if (firstOnly && allOut.isNotEmpty()) {
             return allOut.distinctBy { it.stream.url }.sortedWith(clientOrder())
         }
