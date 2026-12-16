@@ -194,11 +194,21 @@ object BuiltinAudio {
         var lastFailure: String? = null
         for ((hit, how) in candidates.take(4)) {
             val ti = System.currentTimeMillis()
-            val info = try {
-                YouTubeSource.info(hit.url)
-            } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                lastFailure = "info ${t.javaClass.simpleName}: ${t.message}"
+            var info: org.schabi.newpipe.extractor.stream.StreamInfo? = null
+            var infoErr: Throwable? = null
+            for (attempt in 0 until 2) {
+                if (attempt > 0) Thread.sleep(400)
+                try {
+                    info = YouTubeSource.info(hit.url)
+                    infoErr = null
+                    break
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    infoErr = t
+                }
+            }
+            if (info == null) {
+                lastFailure = "info ${infoErr?.javaClass?.simpleName}: ${infoErr?.message}"
                 Logbook.log("audio builtin: info failed for ${hit.url} ($how, ${System.currentTimeMillis() - ti} ms): $lastFailure")
                 continue
             }
