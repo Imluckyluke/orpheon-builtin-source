@@ -28,6 +28,8 @@ object ExtensionAudio {
      * most this long, less when the extension says when it expires ([AudioStream.expiresInMs]).
      */
     private const val KEEP_MS = 10 * 60_000L
+    /** How long a tap waits for the built-in source when no audio-source extension is installed. */
+    private const val BUILTIN_PICK_WAIT_MS = 45_000L
 
     private class Known(val stream: AudioStream, val at: Long = System.currentTimeMillis()) {
         val fresh get() = System.currentTimeMillis() - at < stream.keepMs(KEEP_MS)
@@ -285,11 +287,15 @@ object ExtensionAudio {
                 Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS)
                     ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS) else null
             }
+            // No audio-source extension installed: the built-in source (YouTube) is the one asked,
+            // and searching + resolving its stream can take a while on a slow network. Give it
+            // more time before the tap is given up on, instead of flashing "no source".
+            val waitMs = if (Extensions.audioSourceOn()) Extensions.PICK_AUDIO_MS + 1_000 else BUILTIN_PICK_WAIT_MS
             val first = try {
-                cached ?: withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) { ask!!.await() }
+                cached ?: withTimeoutOrNull(waitMs) { ask!!.await() }
             } finally { picking.decrementAndGet() } ?: run {
                 if (ask != null && !ask.isCompleted) {
-                    app.myspoti.host.android.Logbook.log("audio: no extension audio for ${picked.title} within ${(Extensions.PICK_AUDIO_MS + 1_000) / 1000} s: Spotify plays it, the extension's answer is still awaited")
+                    app.myspoti.host.android.Logbook.log("audio: no extension audio for ${picked.title} within ${waitMs / 1000} s: Spotify plays it, the extension's answer is still awaited")
                     awaited.add(picked.spotifyTrackId)
                     late.launch {
                         val s = try { runCatching { ask.await() }.getOrNull() } finally { awaited.remove(picked.spotifyTrackId) } ?: return@launch
