@@ -1,6 +1,7 @@
 name: APK
 
-# Builds an installable debug APK of this fork (GPL-3.0, see LICENSE) with the built-in audio source.
+# Builds an installable, signed, minified release APK of this fork (GPL-3.0, see LICENSE)
+# with the built-in audio source. Package id: app.orpheon.dev (installs beside the official app).
 
 on:
   push:
@@ -31,11 +32,26 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Signing key
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -storepass builtinaudio -keypass builtinaudio -alias builtin -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Orpheon Builtin, O=Local, C=US"
+          echo "MYSPOTI_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "MYSPOTI_KEYSTORE_PASSWORD=builtinaudio" >> "$GITHUB_ENV"
+          echo "MYSPOTI_KEY_ALIAS=builtin" >> "$GITHUB_ENV"
+          echo "MYSPOTI_KEY_PASSWORD=builtinaudio" >> "$GITHUB_ENV"
+
+      - name: Assemble release APK
+        run: ./gradlew :app:assembleRelease -PappVersionName=1.0.0-builtin.1 -PappVersionCode=201 -PoverDev --stacktrace
+
+      - name: Verify signature
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for f in app/build/outputs/apk/release/*.apk; do
+            "$BT/apksigner" verify --verbose "$f" | head -6
+          done
 
       - uses: actions/upload-artifact@v7
         with:
-          name: orpheon-builtin-audio-apk
-          path: base/app/build/outputs/apk/debug/*.apk
+          name: orpheon-builtin-release-apk
+          path: base/app/build/outputs/apk/release/*.apk
           retention-days: 7
