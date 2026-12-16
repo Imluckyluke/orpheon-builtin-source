@@ -10,6 +10,7 @@ import app.myspoti.extensions.AudioQuery
 import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.Blocks
 import app.myspoti.extensions.Clash
+import com.music.spotui.nativeaudio.BuiltinAudio
 import app.myspoti.extensions.Conflicts
 import app.myspoti.extensions.PageContent
 import app.myspoti.extensions.PlaybackArbiter
@@ -697,6 +698,7 @@ object Extensions {
      */
     fun hasAudioSource(): Boolean {
         providedState.value
+        if (BuiltinAudio.available()) return true
         return isReady && (providing(Hook.AUDIO_SOURCE).isNotEmpty() || startingAudioSource())
     }
 
@@ -730,7 +732,7 @@ object Extensions {
     fun statusOf(id: String): app.myspoti.extensions.ExtensionStatus? = health.last(id)
 
     /** An enabled extension gives songs' download files (without one, downloads say to install one). */
-    fun hasDownloadSource(): Boolean { providedState.value; return isReady && (providing(Hook.DOWNLOAD_SOURCE).isNotEmpty() || startingDownloadSource()) }
+    fun hasDownloadSource(): Boolean { providedState.value; return BuiltinAudio.available() || (isReady && (providing(Hook.DOWNLOAD_SOURCE).isNotEmpty() || startingDownloadSource())) }
 
     /** The app is still starting the extensions on at launch, a download source among them. */
     private fun startingDownloadSource(): Boolean =
@@ -855,7 +857,11 @@ object Extensions {
      * asked before the song plays (the next one of the queue), which the extension is told. Each
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
-    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
+    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? =
+        audioExtensions(track, timeoutMs, ahead) ?: BuiltinAudio.resolve(track)
+
+    /** The same from the `audio-source` extensions only (see [audio] for the built-in fallback). */
+    private suspend fun audioExtensions(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
         if (!isReady) return null
         val attempt = attempts.start(track.id, track.title, ahead)
         // None had it a moment ago: not asked again (a queue reaching it, a replay, a resume).

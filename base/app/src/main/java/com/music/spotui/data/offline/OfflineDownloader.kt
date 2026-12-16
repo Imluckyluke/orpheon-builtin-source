@@ -26,6 +26,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import com.music.spotui.extensions.MediaHttp
+import com.music.spotui.nativeaudio.BuiltinAudio
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -45,6 +46,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object OfflineDownloader {
     private const val TAG = "Offline"
+    /** The id the built-in (YouTube) download source is logged under. */
+    private const val BUILTIN_ID = "builtin.youtube"
     private const val WORKERS = 3
     /** A file may be this much shorter than the song (seconds): more is a preview or a cut. */
     private const val SHORTER_MAX = 5
@@ -405,6 +408,18 @@ object OfflineDownloader {
             files.firstNotNullOfOrNull { (i, file) ->
                 tried++
                 fetchOne(r, meta, out, file, offers[i].extensionId, offers[i].name) { fetchError = it }
+            }
+        }
+        if (fetched == null && seen.isEmpty()) {
+            // Built-in source: a song no download extension took is fetched from its YouTube
+            // stream (the app checks the file as any other: length, audio track, then encrypts it).
+            val nativeFile = runCatching { BuiltinAudio.downloadFile(track) }.getOrNull()
+            if (nativeFile != null) {
+                tried++
+                fetchOne(r, meta, out, nativeFile, BUILTIN_ID, "YouTube") { fetchError = it }?.let { got ->
+                    com.music.spotui.extensions.Extensions.downloaded(BUILTIN_ID, meta.title)
+                    return got
+                }
             }
         }
         if (fetched != null) {
