@@ -24,6 +24,7 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -58,10 +59,16 @@ object YouTubeSource {
 
     /** Reads the YouTube Music session's cookies (needs the app's WebView profile) and keeps them. */
     suspend fun refreshCookies() {
-        val c = runCatching {
-            if (!com.music.spotui.di.YtmRuntime.chosen || !com.music.spotui.di.YtmRuntime.signedIn) return@runCatching null
+        if (!com.music.spotui.di.YtmRuntime.chosen || !com.music.spotui.di.YtmRuntime.signedIn) {
+            cookieHeader = null
+            return
+        }
+        val c = try {
             com.music.spotui.di.YtmRuntime.host.header("https://www.youtube.com/")
-        }.getOrNull()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            null
+        }
         cookieHeader = c?.takeIf { it.isNotBlank() }
     }
 
