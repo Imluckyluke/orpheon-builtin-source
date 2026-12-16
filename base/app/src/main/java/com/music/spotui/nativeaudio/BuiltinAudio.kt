@@ -84,7 +84,7 @@ object BuiltinAudio {
         return AudioStream(
             url = m4a.content,
             headers = headers,
-            mimeType = m4a.mimeType ?: "audio/mp4",
+            mimeType = "audio/mp4",
             durationMs = info.duration.coerceAtLeast(0) * 1000,
             providerId = null,
             manifest = null,
