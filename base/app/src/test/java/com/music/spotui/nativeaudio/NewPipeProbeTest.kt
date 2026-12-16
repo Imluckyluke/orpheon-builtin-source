@@ -42,6 +42,49 @@ class NewPipeProbeTest {
         }
     }
 
+    @Test fun probeStreams() {
+        NewPipe.init(Dl, Localization("en", "US"), ContentCountry("US"))
+        val queries = listOf("Kanye West Praise God audio", "JAY-Z Kanye West Ni**as In Paris audio")
+        for (q in queries) {
+            try {
+                val ext = ServiceList.YouTube.getSearchExtractor(q, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
+                ext.fetchPage()
+                val hit = ext.initialPage.items.filterIsInstance<StreamInfoItem>().firstOrNull { it.duration > 0 }
+                println("PROBE2 hit name=${hit?.name} url=${hit?.url} dur=${hit?.duration}")
+                val info = StreamInfo.getInfo(ServiceList.YouTube, hit!!.url)
+                println("PROBE2 got ${info.audioStreams.size} audio streams")
+                for (a in info.audioStreams) {
+                    val u = a.content
+                    fun p(k: String) = Regex("[?&]$k=([^&]*)").find(u)?.groupValues?.get(1)?.take(12) ?: "-"
+                    val ua = when {
+                        org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.isAndroidStreamingUrl(u) ->
+                            org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getAndroidUserAgent(Localization.DEFAULT)
+                        org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.isIosStreamingUrl(u) ->
+                            org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getIosUserAgent(Localization.DEFAULT)
+                        org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.isVisionOsStreamingUrl(u) ->
+                            org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(Localization.DEFAULT)
+                        else -> ""
+                    }
+                    println("PROBE2 itag=${a.itag} fmt=${a.format} br=${a.averageBitrate} c=${p("c")} n=${p("n")} pot=${p("pot")} ip=${p("ip")} expire=${p("expire")} ua=${ua.take(28)}")
+                    for ((name, agent) in listOf("client" to ua, "dalvik" to "Dalvik/2.1.0 (Linux; U; Android 17; A142 Build/AP3A.240905.015.A2)")) {
+                        runCatching {
+                            val c = URL(u).openConnection() as HttpURLConnection
+                            c.connectTimeout = 10000; c.readTimeout = 10000
+                            c.setRequestProperty("Range", "bytes=0-1023")
+                            if (agent.isNotEmpty()) c.setRequestProperty("User-Agent", agent)
+                            val code = c.responseCode
+                            val body = runCatching { (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readNBytes(200) }?.decodeToString() }.getOrNull().orEmpty()
+                            println("PROBE2 GET $name itag=${a.itag} -> $code ${body.replace('\n', ' ').take(100)}")
+                            c.disconnect()
+                        }.onFailure { println("PROBE2 GET $name itag=${a.itag} ERR $it") }
+                    }
+                }
+            } catch (t: Throwable) {
+                println("PROBE2 failed for $q: ${t.javaClass.name}: ${t.message}")
+            }
+        }
+    }
+
     @Test fun probe() {
         NewPipe.init(Dl, Localization("en", "US"), ContentCountry("US"))
         try {
