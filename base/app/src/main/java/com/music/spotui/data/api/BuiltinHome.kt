@@ -33,10 +33,14 @@ object BuiltinHome {
         cached?.takeIf { now - cachedAt < FRESH_MS }?.let { return it }
 
         val fa = Locale.getDefault().language == "fa"
-        val recentArtists = runCatching { getRecentItems(Graph.app) }.getOrDefault(emptyList())
+        // What the user opened lately, then what they actually played and liked (local taste).
+        val opened = runCatching { getRecentItems(Graph.app) }.getOrDefault(emptyList())
             .filter { it.type == "artist" && it.name.isNotBlank() }
-            .distinctBy { it.name.lowercase(Locale.ROOT) }
-            .take(2)
+            .map { it.name }
+        val seedArtists = (opened + runCatching { LocalTaste.topArtists(3) }.getOrDefault(emptyList()))
+            .map { it.trim() }.filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .take(4)
 
         val queries = if (fa) {
             listOf(
@@ -57,8 +61,8 @@ object BuiltinHome {
         // The user's own artists first (no extra search: their name is enough), then the broad
         // searches side by side so the feed is ready in about the time one takes.
         val found = coroutineScope {
-            val jobs = recentArtists.map { a ->
-                async(Dispatchers.IO) { a.name to search(a.name) }
+            val jobs = seedArtists.map { a ->
+                async(Dispatchers.IO) { a to search(a) }
             } + queries.map { (q, title) ->
                 async(Dispatchers.IO) { title to search(q) }
             }

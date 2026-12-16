@@ -115,7 +115,11 @@ fun LyricsShareSheet(
                     onClick = {
                         val f = file ?: return@Button
                         if (ShareCard.shareToInstagramStory(context, f)) onDismiss()
-                        else Toast.makeText(context, context.getString(R.string.lyrics_share_instagram_missing), Toast.LENGTH_SHORT).show()
+                        else {
+                            // No Instagram (or it refused): the system chooser still sends the card.
+                            ShareCard.shareImage(context, f, context.getString(R.string.lyrics_share))
+                            onDismiss()
+                        }
                     },
                     modifier = Modifier.weight(1f),
                 ) { Text(stringResource(R.string.lyrics_share_story), maxLines = 1) }

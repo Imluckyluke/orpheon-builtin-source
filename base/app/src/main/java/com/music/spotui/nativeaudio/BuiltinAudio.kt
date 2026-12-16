@@ -46,6 +46,9 @@ object BuiltinAudio {
 
     @Volatile private var loaded = false
 
+    /** YouTube's "sign in to confirm you're not a bot" refuses every client for a while; stop hammering it. */
+    @Volatile private var botBlockedUntil = 0L
+
     /** The built-in source is always available (its resolver says when it has nothing). */
     fun available(): Boolean = true
 
@@ -175,8 +178,13 @@ object BuiltinAudio {
             Logbook.log("audio builtin: ${track.title}: kept answer from earlier still good")
             return@runInterruptible it.stream
         }
+        val now = System.currentTimeMillis()
+        if (now < botBlockedUntil) {
+            Logbook.log("audio builtin: ${track.title}: YouTube bot-check cooldown, ${(botBlockedUntil - now) / 1000}s left")
+            return@runInterruptible null
+        }
         val avoid = if (fresh) lastPicked[k] else null
-        val t0 = System.currentTimeMillis()
+        val t0 = now
         val s = try {
             lookup(track, fresh = fresh, avoid = avoid)
         } catch (t: Throwable) {
@@ -214,9 +222,9 @@ object BuiltinAudio {
      * clients need no PoToken). Also used when the ordinary extraction is refused by YouTube's
      * "sign in to confirm you're not a bot", which does not touch these clients in the same way.
      */
-    private fun clientPick(hitUrl: String, avoid: Last?, label: String, how: String, startedAt: Long, ti: Long): AudioStream? {
+    private fun clientPick(hitUrl: String, avoid: Last?, label: String, how: String, startedAt: Long, ti: Long, firstOnly: Boolean = false): AudioStream? {
         val vid = YouTubeSource.videoId(hitUrl) ?: return null
-        val alt = runCatching { YouTubeSource.clientAudioStreams(vid) }.getOrElse { t ->
+        val alt = runCatching { YouTubeSource.clientAudioStreams(vid, firstOnly) }.getOrElse { t ->
             Logbook.log("audio builtin: client fallback $vid: ${t.javaClass.simpleName}: ${t.message}")
             return null
         }
@@ -250,9 +258,10 @@ object BuiltinAudio {
         val ti = System.currentTimeMillis()
         // A kept address was refused: try another YouTube client's streams first (visionOS / iOS
         // need no PoToken), then NewPipeExtractor's usual streams. Only reached on a refusal.
-        if (fresh) {
-            clientPick(hitUrl, avoid, label, how, startedAt, ti)?.let { return it to null }
-        }
+        // The visionOS / iOS clients' player responses are asked first: they need no PoToken
+        // and are not refused by the Android client's bot check, so many songs resolve here
+        // even when NewPipeExtractor's ordinary path is blocked.
+        clientPick(hitUrl, avoid, label, how, startedAt, ti, firstOnly = true)?.let { return it to null }
         var info: org.schabi.newpipe.extractor.stream.StreamInfo? = null
         var infoErr: Throwable? = null
         for (attempt in 0 until 2) {
@@ -272,6 +281,10 @@ object BuiltinAudio {
             // YouTube's bot check refuses the ordinary clients for some videos; the visionOS /
             // iOS clients may still answer. Checked before the song is given up on.
             clientPick(hitUrl, avoid, label, how, startedAt, ti)?.let { return it to null }
+            if (failure.contains("SignInConfirmNotBot", ignoreCase = true)) {
+                botBlockedUntil = System.currentTimeMillis() + 60_000
+                Logbook.log("audio builtin: YouTube bot check; no more tries for 60 s")
+            }
             return null to failure
         }
         // A refused address is skipped; a fresh retry prefers another container (WebM/Opus) over

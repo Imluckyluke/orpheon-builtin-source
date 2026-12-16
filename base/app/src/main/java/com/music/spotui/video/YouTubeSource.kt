@@ -287,7 +287,7 @@ object YouTubeSource {
      * resolution's address is refused (HTTP 403), typically a video whose ANDROID client
      * address needs a token; a fresh client address then plays. Best (M4A 128) first.
      */
-    fun clientAudioStreams(videoId: String): List<ClientAudio> {
+    fun clientAudioStreams(videoId: String, firstOnly: Boolean = false): List<ClientAudio> {
         if (videoId.isBlank()) return emptyList()
         init()
         checkInterrupted()
@@ -385,6 +385,8 @@ object YouTubeSource {
                 out += ClientAudio(client, itag, if (mimeType == "audio/mp4") "M4A" else "WebM", kbps, s)
             }
             allOut += out
+            // The caller only needs one working client: stop at the first that answered.
+            if (firstOnly && out.isNotEmpty()) break
         }
         // Every client's streams, best first, so a refused client's address does not hide the
         // next client's (the caller checks them until one opens).

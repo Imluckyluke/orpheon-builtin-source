@@ -1926,8 +1926,13 @@ object LocalPlayer {
         if (id == radioOf || !com.music.spotui.extensions.AudioRoute.continues(continues, id,
                 repeatAll = repeat == LocalRepeat.ALL, autoplay = com.music.spotui.data.preferences.AutoplayPref.on)) return
         forgetRadio(); radioOf = id
+        val seedTitle = current()?.title.orEmpty()
+        val seedArtist = current()?.artist.orEmpty()
         radio = prefetch.launch {
+            // Spotify's own radio when an account answers; without one, the local taste
+            // (what this phone played and liked) through the built-in source.
             val songs = runCatching { Graph.api.getRecommendations(listOf(id)) }.getOrDefault(emptyList())
+                .ifEmpty { runCatching { com.music.spotui.data.api.LocalTaste.radio(seedTitle, seedArtist, id) }.getOrDefault(emptyList()) }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { radioCame(p, id, songs) }
         }
     }

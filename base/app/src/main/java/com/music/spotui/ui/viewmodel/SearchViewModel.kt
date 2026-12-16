@@ -64,8 +64,17 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         currentSongState.updateQueue(listOf(song))
         val seed = song.spotifyTrackId
         // A song from the built-in source's own search (yt_<videoId>) or a catalog provider
-        // ("deezer.<id>") has no Spotify id for recommendations: nothing to seed.
-        if (seed.isBlank() || seed.startsWith("yt_") || seed.contains('.')) return
+        // ("deezer.<id>") has no Spotify id: the local taste seeds the radio instead.
+        if (seed.isBlank() || seed.startsWith("yt_") || seed.contains('.')) {
+            if (seed.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
+                val recs = runCatching { com.music.spotui.data.api.LocalTaste.radio(song.title, song.singer, seed) }.getOrDefault(emptyList())
+                val current = currentSongState.queue.value
+                if (current.size == 1 && current.first().id == song.id && recs.isNotEmpty()) {
+                    currentSongState.updateQueue(current + recs)
+                }
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val recs = repository.provideRecommendations(listOf(seed))
             val current = currentSongState.queue.value

@@ -68,46 +68,43 @@ object ShareCard {
             }.getOrNull()
         }
 
-    /** Hands the card to Instagram's story composer; false when Instagram is not installed or refuses it. */
+    /**
+     * Opens Instagram's own share screen with the card (its Story option is the first one there).
+     * The old story-only action (`com.instagram.share.ADD_TO_STORY`) is not used: current
+     * Instagram versions open and close at once on it. False when Instagram is not installed.
+     */
     fun shareToInstagramStory(context: Context, file: File): Boolean {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        fun launch(intent: Intent): Boolean = runCatching {
-            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        // Instagram's story-only action (no chooser to tap through).
-        val story = Intent("com.instagram.share.ADD_TO_STORY").apply {
-            setPackage("com.instagram.android")
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra("source_application", context.packageName)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        if (story.resolveActivity(context.packageManager) != null && launch(story)) return true
-        // Its ordinary share screen: the Story option is the first one there.
+        // Instagram reads the file through the provider; grant it explicitly as well as the flag.
+        runCatching { context.grantUriPermission("com.instagram.android", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         val send = Intent(Intent.ACTION_SEND).apply {
             setPackage("com.instagram.android")
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("lyrics card", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return launch(send)
+        if (send.resolveActivity(context.packageManager) == null) return false
+        return runCatching {
+            if (context !is android.app.Activity) send.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(send)
+            true
+        }.getOrDefault(false)
     }
 
     /** The card to any app that takes an image (the system chooser). */
-    fun shareImage(context: Context, file: File, chooserTitle: String) {
+    fun shareImage(context: Context, file: File, chooserTitle: String): Boolean {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("lyrics card", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(send, chooserTitle).apply {
             if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        return runCatching { context.startActivity(chooser); true }.getOrDefault(false)
     }
 
     private fun renderLyrics(lines: List<String>, title: String, artist: String, cover: Bitmap?): Bitmap {
