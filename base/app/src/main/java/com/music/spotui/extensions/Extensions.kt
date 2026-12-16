@@ -857,11 +857,11 @@ object Extensions {
      * asked before the song plays (the next one of the queue), which the extension is told. Each
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
-    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? =
+    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false, fresh: Boolean = false): AudioStream? =
         // No audio-source extension turned on (the usual case with the built-in source): skip the
         // extension plumbing (ISRC lookup from Spotify, startup wait, misses) and ask it directly.
-        if (!audioSourceOn()) BuiltinAudio.resolve(track)
-        else audioExtensions(track, timeoutMs, ahead) ?: BuiltinAudio.resolve(track)
+        if (!audioSourceOn()) BuiltinAudio.resolve(track, fresh)
+        else audioExtensions(track, timeoutMs, ahead) ?: BuiltinAudio.resolve(track, fresh)
 
     /** The same from the `audio-source` extensions only (see [audio] for the built-in fallback). */
     private suspend fun audioExtensions(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
@@ -1005,7 +1005,8 @@ object Extensions {
     private const val ISRC_WAIT_MS = 10_000L
 
     /** For the player's loading thread (never the main one). */
-    fun audioBlocking(track: TrackInfo, ahead: Boolean = false): AudioStream? = runBlocking(Dispatchers.IO) { audio(track, ahead = ahead) }
+    fun audioBlocking(track: TrackInfo, ahead: Boolean = false, fresh: Boolean = false): AudioStream? =
+        runBlocking(Dispatchers.IO) { audio(track, ahead = ahead, fresh = fresh) }
 
     // ── How a source call ended: outcomes, cooldowns, sign-in ──
 

@@ -24,6 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runInterruptible
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import app.myspoti.extensions.AudioStream
 
 /**
  * YouTube side of music videos, through NewPipeExtractor (as Spotui / NewPipe do):
@@ -174,21 +179,33 @@ object YouTubeSource {
     /**
      * Relaxed candidates for the built-in audio source when the strict song / audio match found
      * nothing: the title's words, no lyric / cover / remix upload, length near the track's
-     * (8 s at most when known), closest length first, the artist's own channel first.
+     * (8 s at most when known), closest length first, the artist's own channel first. When the
+     * artist does not help (wrong catalog metadata) the title alone is searched, with a wider
+     * length tolerance.
      */
     fun audioCandidates(title: String, artist: String, durationMs: Long): List<Hit> {
         val main = artist.substringBefore(",").trim()
-        val music = runCatching { search("$title $main", YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
-        val plain = runCatching { search("$title $main audio", YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
-        return (music + plain)
+        fun rank(hits: List<Hit>, windowMs: Long): List<Hit> = hits
             .filter { it.durationSec > 0 && it.name.isNotBlank() && titleMatches(it.name, title) && !excluded.containsMatchIn(it.name) }
-            .filter { durationMs <= 0 || kotlin.math.abs(it.durationSec * 1000 - durationMs) <= 8_000 }
+            .filter { durationMs <= 0 || kotlin.math.abs(it.durationSec * 1000 - durationMs) <= windowMs }
             .sortedBy { h ->
                 val d = if (durationMs > 0) kotlin.math.abs(h.durationSec * 1000 - durationMs) else 0L
                 d - (if (sameArtist(h, main)) 1_500 else 0) - (if (h.uploader.contains("Topic", ignoreCase = true)) 1_000 else 0)
             }
             .distinctBy { it.url }
-            .take(4)
+
+        val music = runCatching { search("$title $main", YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
+        val plain = runCatching { search("$title $main audio", YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
+        val strict = rank(music + plain, 8_000)
+        if (strict.isNotEmpty()) return strict.take(4)
+
+        // Title only (no artist): catches a song whose catalog artist is wrong or missing.
+        val byTitleMusic = runCatching { search(title, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
+        val byTitleVideo = runCatching { search("$title audio", YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
+        val loose = rank(byTitleMusic + byTitleVideo, 20_000)
+        if (loose.isNotEmpty()) return loose.take(4)
+        // Still nothing near the stated length: the title's best plain match (closest length).
+        return rank(byTitleMusic + byTitleVideo, 48 * 3_600_000L).take(2)
     }
 
     /**
@@ -213,6 +230,127 @@ object YouTubeSource {
         return infoCache.get(YouTubeUrlKey.cacheKey(url, extractorLocale), fresh) {
             StreamInfo.getInfo(ServiceList.YouTube, canonical)
         }
+    }
+
+    /** An audio stream from a specific YouTube client (used when the ordinary one was refused). */
+    class ClientAudio(val client: String, val itag: Int, val format: String, val kbps: Int?, val stream: AudioStream)
+
+    /**
+     * Audio streams straight from YouTube's visionOS and iOS player responses (the clients
+     * NewPipeExtractor uses without a PoToken). Used as a second opinion when the ordinary
+     * resolution's address is refused (HTTP 403), typically a video whose ANDROID client
+     * address needs a token; a fresh client address then plays. Best (M4A 128) first.
+     */
+    fun clientAudioStreams(videoId: String): List<ClientAudio> {
+        if (videoId.isBlank()) return emptyList()
+        init()
+        checkInterrupted()
+        val loc = Locale.getDefault()
+        val localization = Localization(loc.language, loc.country.ifBlank { null })
+        val country = ContentCountry(loc.country.ifBlank { "US" })
+        val helper = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper")
+        val parsing = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper")
+        val player = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager")
+        val jsonWriter = Class.forName("com.grack.nanojson.JsonWriter")
+        val cpn = parsing.getMethod("generateContentPlaybackNonce").invoke(null) as String
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        val poTokenClass = runCatching { Class.forName("org.schabi.newpipe.extractor.services.youtube.PoTokenResult") }.getOrNull()
+
+        fun decodeUrl(id: String, f: JsonObject): String? {
+            fun str(k: String) = (f[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            var u = str("url")
+            if (u == null) {
+                val cipherStr = str("signatureCipher") ?: str("cipher") ?: return null
+                val params = cipherStr.split("&").mapNotNull { kv ->
+                    val p = kv.split("=", limit = 2)
+                    if (p.size == 2) p[0] to java.net.URLDecoder.decode(p[1], "UTF-8") else null
+                }.toMap()
+                val rawUrl = params["url"] ?: return null
+                val sig = params["s"]?.takeIf { it.isNotEmpty() }?.let { s ->
+                    player.getMethod("deobfuscateSignature", String::class.java, String::class.java)
+                        .invoke(null, id, s) as? String
+                }
+                u = if (sig != null) rawUrl + "&" + (params["sp"] ?: "signature") + "=" + sig else rawUrl
+            }
+            val deob = runCatching {
+                player.getMethod("getUrlWithThrottlingParameterDeobfuscated", String::class.java, String::class.java)
+                    .invoke(null, id, u) as? String
+            }.getOrNull()
+            if (deob == null) return null
+            return if (deob.contains("&cpn=")) deob else deob + "&cpn=" + cpn
+        }
+
+        for (client in listOf("visionos", "ios")) {
+            val raw = try {
+                val response = when (client) {
+                    "visionos" -> helper.getMethod(
+                        "getVisionOsPlayerResponse", ContentCountry::class.java, Localization::class.java,
+                        String::class.java, String::class.java,
+                    ).invoke(null, country, localization, videoId, cpn)
+                    else -> {
+                        if (poTokenClass == null) null else helper.getMethod(
+                            "getIosPlayerResponse", ContentCountry::class.java, Localization::class.java,
+                            String::class.java, String::class.java, poTokenClass,
+                        ).invoke(null, country, localization, videoId, cpn, null)
+                    }
+                } ?: continue
+                jsonWriter.getMethod("string", Any::class.java).invoke(null, response) as String
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val cause = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+                Log.w(TAG, "client $client $videoId failed: ${cause.javaClass.simpleName}: ${cause.message}")
+                continue
+            }
+            val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: continue
+            val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.content
+            if (status != "OK") {
+                Log.w(TAG, "client $client $videoId: $status")
+                continue
+            }
+            val formats = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray)
+                ?.mapNotNull { it as? JsonObject }.orEmpty()
+            val out = ArrayList<ClientAudio>()
+            for (f in formats) {
+                fun str(k: String) = (f[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val mime = str("mimeType").orEmpty()
+                if (!mime.startsWith("audio/")) continue
+                val u = decodeUrl(videoId, f) ?: continue
+                val itag = (f["itag"] as? JsonPrimitive)?.content?.toIntOrNull() ?: -1
+                val bitrate = (f["bitrate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+                val kbps = bitrate.takeIf { it > 0 }?.div(1000)
+                val mimeType = when {
+                    mime.startsWith("audio/mp4") -> "audio/mp4"
+                    mime.startsWith("audio/webm") -> "audio/webm"
+                    else -> mime.substringBefore(';')
+                }
+                val codec = when {
+                    mime.contains("mp4a") -> "aac"
+                    mime.contains("opus") -> "opus"
+                    else -> null
+                }
+                val approx = str("approxDurationMs")?.toLongOrNull()
+                val s = AudioStream(
+                    url = u, headers = MusicVideoController.streamHeaders(u), mimeType = mimeType,
+                    durationMs = approx, providerId = null, manifest = null, expiresInMs = null,
+                    bitDepth = null, sampleRate = null, codec = codec,
+                    source = if (kbps != null) "YouTube · $kbps kbps" else "YouTube",
+                )
+                out += ClientAudio(client, itag, if (mimeType == "audio/mp4") "M4A" else "WebM", kbps, s)
+            }
+            if (out.isNotEmpty()) {
+                return out.sortedWith(
+                    compareBy<ClientAudio> {
+                        if (it.format == "M4A") {
+                            when {
+                                it.kbps != null && it.kbps in 1..320 -> 0
+                                else -> 1
+                            }
+                        } else 2
+                    }.thenByDescending { it.kbps ?: 0 },
+                )
+            }
+        }
+        return emptyList()
     }
 
     fun videoId(url: String): String? = YouTubeUrlKey.videoId(url)

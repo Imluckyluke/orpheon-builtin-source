@@ -37,6 +37,10 @@ object BuiltinAudio {
 
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Hit>()
 
+    /** The last address given for a song, so a refused one is not handed out again on retry. */
+    private class Last(val url: String, val mime: String?)
+    private val lastPicked = java.util.concurrent.ConcurrentHashMap<String, Last>()
+
     /** Set to false once YouTube answers with no usable audio at all, to tell a refusal from a miss. */
     @Volatile private var lastError: String? = null
 
@@ -153,19 +157,24 @@ object BuiltinAudio {
         }
     }
 
-    /** The audio of [track], or null when YouTube has no usable match. Blocks on a worker thread. */
-    suspend fun resolve(track: TrackInfo): AudioStream? = runInterruptible(Dispatchers.IO) {
+    /**
+     * The audio of [track], or null when YouTube has no usable match. Blocks on a worker thread.
+     * [fresh]: the kept address was refused (expired, gone, 403): resolve again, avoiding the
+     * address and, when it was M4A, preferring another container/client.
+     */
+    suspend fun resolve(track: TrackInfo, fresh: Boolean = false): AudioStream? = runInterruptible(Dispatchers.IO) {
         if (track.title.isBlank()) return@runInterruptible null
         val k = key(track)
-        cache[k]?.takeIf { it.fresh }?.let { return@runInterruptible it.stream }
+        if (fresh) cache.remove(k) else cache[k]?.takeIf { it.fresh }?.let { return@runInterruptible it.stream }
         loadSaved()
-        cache[k]?.takeIf { it.fresh }?.let {
+        if (!fresh) cache[k]?.takeIf { it.fresh }?.let {
             Logbook.log("audio builtin: ${track.title}: kept answer from earlier still good")
             return@runInterruptible it.stream
         }
+        val avoid = if (fresh) lastPicked[k] else null
         val t0 = System.currentTimeMillis()
         val s = try {
-            lookup(track)
+            lookup(track, fresh = fresh, avoid = avoid)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             lastError = "${t.javaClass.simpleName}: ${t.message}"
@@ -175,10 +184,11 @@ object BuiltinAudio {
         val ms = System.currentTimeMillis() - t0
         if (s != null) {
             cache[k] = Hit(s)
+            lastPicked[k] = Last(s.url, s.mimeType)
             evict()
             lastError = null
             s.expiresInMs?.let { left -> if (left > EXPIRE_MARGIN_MS) save(k, s, System.currentTimeMillis() + left) }
-            Logbook.log("audio builtin: ${track.title}: ${s.source} ($ms ms)")
+            Logbook.log("audio builtin: ${track.title}: ${s.source}${if (fresh) " (fresh)" else ""} ($ms ms)")
         } else {
             Logbook.log("audio builtin: ${track.title}: nothing playable ($ms ms${lastError?.let { ", $it" } ?: ""})")
         }
@@ -199,14 +209,34 @@ object BuiltinAudio {
      * Resolves one YouTube watch URL to the best playable audio stream: fetches its info (retried
      * once on a transient failure), picks M4A / AAC first and then any other audio stream.
      */
-    private fun streamFor(hitUrl: String, how: String, label: String, startedAt: Long): Pair<AudioStream?, String?> {
+    private fun streamFor(hitUrl: String, how: String, label: String, startedAt: Long, fresh: Boolean, avoid: Last?): Pair<AudioStream?, String?> {
         val ti = System.currentTimeMillis()
+        // A kept address was refused: try another YouTube client's streams first (visionOS / iOS
+        // need no PoToken), then NewPipeExtractor's usual streams. Only reached on a refusal.
+        if (fresh) {
+            val vid = YouTubeSource.videoId(hitUrl)
+            if (vid != null) {
+                val alt = runCatching { YouTubeSource.clientAudioStreams(vid) }.getOrElse { t ->
+                    Logbook.log("audio builtin: client fallback $vid: ${t.javaClass.simpleName}: ${t.message}")
+                    emptyList()
+                }
+                val pick = alt.firstOrNull { it.stream.url != avoid?.url } ?: alt.firstOrNull()
+                if (pick != null) {
+                    val now = System.currentTimeMillis()
+                    val expireAt = urlExpireAt(pick.stream.url)
+                    val expiresInMs = expireAt.takeIf { it > now + EXPIRE_MARGIN_MS }?.let { (it - now).coerceAtMost(KEEP_MS) }
+                    val s = pick.stream.copy(expiresInMs = expiresInMs)
+                    Logbook.log("audio builtin: streams=${alt.size} picked=${pick.format}/${pick.kbps}/${pick.itag} client=${pick.client} info=${now - ti} ms total=${now - startedAt} ms ($how, $label)")
+                    return s to null
+                }
+            }
+        }
         var info: org.schabi.newpipe.extractor.stream.StreamInfo? = null
         var infoErr: Throwable? = null
         for (attempt in 0 until 2) {
             if (attempt > 0) Thread.sleep(400)
             try {
-                info = YouTubeSource.info(hitUrl)
+                info = YouTubeSource.info(hitUrl, fresh = fresh)
                 infoErr = null
                 break
             } catch (t: Throwable) {
@@ -219,17 +249,24 @@ object BuiltinAudio {
             Logbook.log("audio builtin: info failed for $hitUrl ($how, ${System.currentTimeMillis() - ti} ms): $failure")
             return null to failure
         }
-        val streams = info.audioStreams.orEmpty().filter { !it.content.isNullOrBlank() }
+        // A refused address is skipped; a fresh retry prefers another container (WebM/Opus) over
+        // more M4A addresses from the same refused family.
+        val allStreams = info.audioStreams.orEmpty().filter { !it.content.isNullOrBlank() }
+        val streams = allStreams.filter { avoid == null || it.content != avoid.url }.ifEmpty { allStreams }
         if (streams.isEmpty()) {
             val failure = "no audio stream in $hitUrl (videoStreams=${info.videoStreams.orEmpty().size})"
             Logbook.log("audio builtin: $failure ($how, ${System.currentTimeMillis() - ti} ms)")
             return null to failure
         }
         // M4A (AAC) first: it plays everywhere; any other audio stream (Opus/WebM) second.
-        val m4a = streams.filter { it.format == MediaFormat.M4A }
-        val pick = m4a.filter { it.averageBitrate in 1..320 }.maxByOrNull { it.averageBitrate }
-            ?: m4a.maxByOrNull { it.averageBitrate }
-            ?: streams.maxByOrNull { it.averageBitrate }
+        fun bestM4a(list: List<AudioStream>): AudioStream? {
+            val m4a = list.filter { it.format == MediaFormat.M4A }
+            return m4a.filter { it.averageBitrate in 1..320 }.maxByOrNull { it.averageBitrate }
+                ?: m4a.maxByOrNull { it.averageBitrate }
+        }
+        val other = streams.filter { it.format != MediaFormat.M4A }.sortedByDescending { it.averageBitrate }
+        val pick = if (fresh && avoid?.mime == "audio/mp4" && other.isNotEmpty()) other.first()
+            else bestM4a(streams) ?: other.firstOrNull() ?: streams.maxByOrNull { it.averageBitrate }
             ?: return null to "no audio stream picked"
         val headers = MusicVideoController.streamHeaders(pick.content)
         val kbps = pick.averageBitrate.takeIf { it > 0 }
@@ -253,14 +290,14 @@ object BuiltinAudio {
         ) to null
     }
 
-    private fun lookup(track: TrackInfo): AudioStream? {
+    private fun lookup(track: TrackInfo, fresh: Boolean, avoid: Last?): AudioStream? {
         val t0 = System.currentTimeMillis()
         val label = "${track.title} — ${track.artist} (${track.durationMs} ms)"
         val direct = directVideoId(track)
         if (direct != null) {
             val url = "https://www.youtube.com/watch?v=$direct"
             Logbook.log("audio builtin: direct YouTube $direct for $label")
-            val (stream, failure) = streamFor(url, "direct", label, t0)
+            val (stream, failure) = streamFor(url, "direct", label, t0, fresh, avoid)
             if (stream == null) lastError = failure
             return stream
         }
@@ -294,7 +331,7 @@ object BuiltinAudio {
             candidates.take(4).joinToString(" | ") { "${it.second} \"${it.first.name}\" by ${it.first.uploader} (${it.first.durationSec}s)" })
         var lastFailure: String? = null
         for ((hit, how) in candidates.take(4)) {
-            val (stream, failure) = streamFor(hit.url, how, label, t0)
+            val (stream, failure) = streamFor(hit.url, how, label, t0, fresh, avoid)
             if (stream != null) return stream
             lastFailure = failure
         }

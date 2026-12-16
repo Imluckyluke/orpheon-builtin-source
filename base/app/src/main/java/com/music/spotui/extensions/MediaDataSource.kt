@@ -40,9 +40,14 @@ internal class MediaDataSource : BaseDataSource(true), HttpDataSource {
         if (dataSpec.position != 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
             fixed["Range"] = "bytes=${dataSpec.position}-" + if (dataSpec.length != C.LENGTH_UNSET.toLong()) (dataSpec.position + dataSpec.length - 1).toString() else ""
         }
-        System.getProperty("http.agent")?.let { fixed["User-Agent"] = it }
+        // The client's own User-Agent (an extension's or a stream's, as its host expects) wins;
+        // the system agent is only a fallback when none was given.
+        val sent = props.snapshot + dataSpec.httpRequestHeaders
+        if (sent.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            System.getProperty("http.agent")?.let { fixed["User-Agent"] = it }
+        }
         val o = try {
-            MediaHttp.open(dataSpec.uri.toString(), headers = props.snapshot + dataSpec.httpRequestHeaders, fixed = fixed, timeoutMs = TIMEOUT_MS)
+            MediaHttp.open(dataSpec.uri.toString(), headers = sent, fixed = fixed, timeoutMs = TIMEOUT_MS)
         } catch (e: IOException) {
             throw HttpDataSource.HttpDataSourceException.createForIOException(e, dataSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN)
         }
