@@ -31,7 +31,8 @@ object SolidAudio {
     /** The audio of [track] from a fallback source, or null when none has a safe match. Blocks (IO). */
     fun resolve(track: TrackInfo): AudioStream? {
         if (track.title.isBlank() || track.artist.isBlank()) return null
-        val out = source("jOOX", track) { joox(track) }
+        val out = source("server", track) { RemoteAudio.resolve(track) }
+            ?: source("jOOX", track) { joox(track) }
             ?: source("NetEase", track) { netease(track) }
             ?: source("SoundCloud", track) { soundcloud(track) }
             ?: source("JioSaavn", track) { jiosaavn(track) }
