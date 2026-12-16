@@ -46,56 +46,76 @@ class NewPipeProbeTest {
         NewPipe.init(Dl, Localization("en", "US"), ContentCountry("US"))
         val loc = Localization("en", "US")
         val cc = ContentCountry("US")
+        val hash = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper")
+        val pHash = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper")
+        val pMgr = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager")
+        fun cpn(): String = pHash.getMethod("generateContentPlaybackNonce").invoke(null) as String
+        fun deob(id: String, url: String): String =
+            pMgr.getMethod("getUrlWithThrottlingParameterDeobfuscated", String::class.java, String::class.java).invoke(null, id, url) as String
+        fun sig(id: String, s: String): String =
+            pMgr.getMethod("deobfuscateSignature", String::class.java, String::class.java).invoke(null, id, s) as String
+        fun uaOf(name: String): String {
+            val m = when (name) {
+                "visionos" -> "getVisionOsUserAgent"
+                "ios" -> "getIosUserAgent"
+                else -> "getAndroidUserAgent"
+            }
+            return pHash.getMethod(m, Localization::class.java).invoke(null, loc) as String
+        }
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
         val ids = listOf("9sJZOGxRxwM", "yQzL3S1_1vE", "dQw4w9WgXcQ")
         for (id in ids) {
             for (cname in listOf("visionos", "ios", "android")) {
                 try {
-                    val cpn = org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce()
-                    val pr: com.grack.nanojson.JsonObject = when (cname) {
-                        "visionos" -> org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.getVisionOsPlayerResponse(cc, loc, id, cpn)
-                        "ios" -> org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.getIosPlayerResponse(cc, loc, id, cpn, null)
-                        else -> org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.getAndroidReelPlayerResponse(cc, loc, id, cpn)
+                    val c = cpn()
+                    val method = when (cname) {
+                        "visionos" -> hash.getMethod("getVisionOsPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java)
+                        "ios" -> hash.getMethod("getIosPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java, Class.forName("org.schabi.newpipe.extractor.services.youtube.PoTokenResult"))
+                        else -> hash.getMethod("getAndroidReelPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java)
                     }
-                    val ps = pr.getObject("playabilityStatus")
-                    println("PROBE3 $id $cname status=${ps?.getString("status")} reason=${ps?.getString("reason")?.take(80)}")
-                    val fmts = pr.getObject("streamingData")?.getArray("adaptiveFormats")
+                    val args = if (cname == "ios") arrayOf(cc, loc, id, c) else arrayOf(cc, loc, id, c)
+                    val raw = try {
+                        method.invoke(null, *args)
+                    } catch (e: java.lang.reflect.InvocationTargetException) {
+                        throw e.targetException
+                    }
+                    val pr = json.parseToJsonElement(raw.toString()) as kotlinx.serialization.json.JsonObject
+                    val ps = pr["playabilityStatus"] as? kotlinx.serialization.json.JsonObject
+                    println("PROBE3 $id $cname status=${ps?.get("status")} reason=${ps?.get("reason")?.toString()?.take(80)}")
+                    val sd = pr["streamingData"] as? kotlinx.serialization.json.JsonObject
+                    val fmts = (sd?.get("adaptiveFormats") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
                     if (fmts != null) {
-                        val audio = fmts.streamAsJsonObjects().filter { it.getString("mimeType", "").startsWith("audio/") }.toList()
-                        println("PROBE3 $id $cname adaptive audio=${audio.size} all=${fmts.size()}")
+                        val audio = fmts.filter { (it["mimeType"]?.toString() ?: "").contains("audio/") }
+                        println("PROBE3 $id $cname adaptive audio=${audio.size} all=${fmts.size}")
                         for (f in audio.take(4)) {
                             runCatching {
-                                val it = f.getInt("itag")
-                                val mt = f.getString("mimeType", "")
-                                var u: String? = f.getString("url", null)
+                                fun str(k: String): String? = (f[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+                                val it = (f["itag"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: -1
+                                val mt = str("mimeType").orEmpty()
+                                var u: String? = str("url")
                                 if (u == null) {
-                                    val cipherStr = f.getString("signatureCipher", f.getString("cipher", null))
+                                    val cipherStr = str("signatureCipher") ?: str("cipher")
                                     if (cipherStr != null) {
                                         val params = cipherStr.split("&").mapNotNull { kv ->
-                                            kv.split("=", limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
+                                            val p = kv.split("=", limit = 2)
+                                            if (p.size == 2) p[0] to java.net.URLDecoder.decode(p[1], "UTF-8") else null
                                         }.toMap()
                                         val sp = params["sp"] ?: "signature"
-                                        val sig = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.deobfuscateSignature(id, params["s"].orEmpty())
-                                        u = params["url"] + "&" + sp + "=" + sig
+                                        u = params["url"] + "&" + sp + "=" + sig(id, params["s"].orEmpty())
                                     }
                                 }
                                 if (u == null) { println("PROBE3   itag=$it no url"); return@runCatching }
-                                u = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(id, u)
-                                u = u + "&cpn=" + cpn
-                                fun p(k: String) = Regex("[?&]$k=([^&]*)").find(u!!)?.groupValues?.get(1)?.take(10) ?: "-"
+                                u = deob(id, u) + "&cpn=" + c
+                                fun p(k: String): String = Regex("[?&]$k=([^&]*)").find(u!!)?.groupValues?.get(1)?.take(10) ?: "-"
                                 println("PROBE3   itag=$it mt=${mt.take(30)} c=${p("c")} n=${p("n")} pot=${p("pot")} ip=${p("ip")}")
-                                val ua = when (cname) {
-                                    "visionos" -> org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(loc)
-                                    "ios" -> org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getIosUserAgent(loc)
-                                    else -> org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getAndroidUserAgent(loc)
-                                }
-                                val c = URL(u).openConnection() as HttpURLConnection
-                                c.connectTimeout = 10000; c.readTimeout = 10000
-                                c.setRequestProperty("Range", "bytes=0-1023")
-                                c.setRequestProperty("User-Agent", ua)
-                                val code = runCatching { c.responseCode }.getOrElse { -1 }
+                                val conn = URL(u).openConnection() as HttpURLConnection
+                                conn.connectTimeout = 10000; conn.readTimeout = 10000
+                                conn.setRequestProperty("Range", "bytes=0-1023")
+                                conn.setRequestProperty("User-Agent", uaOf(cname))
+                                val code = runCatching { conn.responseCode }.getOrElse { -1 }
                                 println("PROBE3   GET $cname itag=$it -> $code")
-                                c.disconnect()
-                            }.onFailure { println("PROBE3   fmt err $it") }
+                                conn.disconnect()
+                            }.onFailure { println("PROBE3   fmt err $it ${it.javaClass.simpleName}") }
                         }
                     }
                 } catch (t: Throwable) {
