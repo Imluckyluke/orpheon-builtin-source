@@ -255,7 +255,7 @@ object YouTubeSource {
             if (Regex("""\bofficial (audio|music video|video|visualizer)\b""").containsMatchIn(title)) s += 3
             if (Regex("""\baudio\b""").containsMatchIn(title)) s += 1
             if (h.durationSec in 45..900) s += 1
-            if (videoId(h.url) in fromMusic) s += 2
+            if (videoId(h.url)?.let { it in fromMusic } == true) s += 2
             if (Regex("""\b(hd|hq|4k|remaster(ed)?)\b""").containsMatchIn(title)) s -= 1
             return s
         }
