@@ -58,22 +58,30 @@ class NewPipeProbeTest {
             val m = when (name) {
                 "visionos" -> "getVisionOsUserAgent"
                 "ios" -> "getIosUserAgent"
+                "web" -> return ""
                 else -> "getAndroidUserAgent"
             }
             return pHash.getMethod(m, Localization::class.java).invoke(null, loc) as String
         }
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
-        val ids = listOf("9sJZOGxRxwM", "yQzL3S1_1vE", "dQw4w9WgXcQ")
+        val ids = listOf("2FGN__mtrUo", "9sJZOGxRxwM", "dQw4w9WgXcQ")
         for (id in ids) {
-            for (cname in listOf("visionos", "ios", "android")) {
+            for (cname in listOf("visionos", "ios", "android", "web")) {
                 try {
                     val c = cpn()
+                    val pot = Class.forName("org.schabi.newpipe.extractor.services.youtube.PoTokenResult")
                     val method = when (cname) {
                         "visionos" -> hash.getMethod("getVisionOsPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java)
-                        "ios" -> hash.getMethod("getIosPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java, Class.forName("org.schabi.newpipe.extractor.services.youtube.PoTokenResult"))
+                        "ios" -> hash.getMethod("getIosPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java, pot)
+                        "web" -> hash.getMethod("getWebEmbeddedPlayerResponse", Localization::class.java, ContentCountry::class.java, String::class.java, String::class.java, pot, Int::class.javaPrimitiveType)
                         else -> hash.getMethod("getAndroidReelPlayerResponse", ContentCountry::class.java, Localization::class.java, String::class.java, String::class.java)
                     }
-                    val args: Array<Any?> = if (cname == "ios") arrayOf(cc, loc, id, c, null) else arrayOf(cc, loc, id, c)
+                    val sigTs = (pMgr.getMethod("getSignatureTimestamp", String::class.java).invoke(null, id) as? Int) ?: 0
+                    val args: Array<Any?> = when (cname) {
+                        "ios" -> arrayOf(cc, loc, id, c, null)
+                        "web" -> arrayOf(loc, cc, id, c, null, sigTs)
+                        else -> arrayOf(cc, loc, id, c)
+                    }
                     val raw = try {
                         method.invoke(null, *args)
                     } catch (e: java.lang.reflect.InvocationTargetException) {
@@ -112,7 +120,7 @@ class NewPipeProbeTest {
                                 val conn = URL(u).openConnection() as HttpURLConnection
                                 conn.connectTimeout = 10000; conn.readTimeout = 10000
                                 conn.setRequestProperty("Range", "bytes=0-1023")
-                                conn.setRequestProperty("User-Agent", uaOf(cname))
+                                uaOf(cname).takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("User-Agent", it) }
                                 val code = runCatching { conn.responseCode }.getOrElse { -1 }
                                 println("PROBE3   GET $cname itag=$it -> $code")
                                 conn.disconnect()
