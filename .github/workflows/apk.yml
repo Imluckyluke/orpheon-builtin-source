@@ -33,21 +33,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
 
       - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -storepass builtinaudio -keypass builtinaudio -alias builtin -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Orpheon Builtin, O=Local, C=US"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
           echo "MYSPOTI_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
           echo "MYSPOTI_KEYSTORE_PASSWORD=builtinaudio" >> "$GITHUB_ENV"
           echo "MYSPOTI_KEY_ALIAS=builtin" >> "$GITHUB_ENV"
           echo "MYSPOTI_KEY_PASSWORD=builtinaudio" >> "$GITHUB_ENV"
 
       - name: Assemble release APK
-        run: ./gradlew :app:assembleRelease -PappVersionName=1.0.0-builtin.1 -PappVersionCode=201 -PoverDev --stacktrace
+        run: ./gradlew :app:assembleRelease -PappVersionName=1.0.0-builtin.2 -PappVersionCode=202 -PoverDev --stacktrace
 
       - name: Verify signature
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           for f in app/build/outputs/apk/release/*.apk; do
-            "$BT/apksigner" verify --verbose "$f" | head -6
+            "$BT/apksigner" verify --verbose --print-certs "$f" | head -12
           done
 
       - uses: actions/upload-artifact@v7
