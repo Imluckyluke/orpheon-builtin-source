@@ -16,7 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * cannot use the server's URL directly). Token-protected; only the audio of a matched song.
  */
 object RemoteAudio {
-    private const val BASE = "http://109.125.177.141:8099"
+    private const val BASE = "http://109.125.177.141:2526/orpheon"
     private const val TOKEN = "263ed87e8849a92effc06458eff86c37"
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
