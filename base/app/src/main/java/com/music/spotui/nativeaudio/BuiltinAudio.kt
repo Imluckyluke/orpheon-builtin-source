@@ -209,6 +209,32 @@ object BuiltinAudio {
         )
     }
 
+    /**
+     * The visionOS / iOS clients' addresses, checked before being handed to the player (these
+     * clients need no PoToken). Also used when the ordinary extraction is refused by YouTube's
+     * "sign in to confirm you're not a bot", which does not touch these clients in the same way.
+     */
+    private fun clientPick(hitUrl: String, avoid: Last?, label: String, how: String, startedAt: Long, ti: Long): AudioStream? {
+        val vid = YouTubeSource.videoId(hitUrl) ?: return null
+        val alt = runCatching { YouTubeSource.clientAudioStreams(vid) }.getOrElse { t ->
+            Logbook.log("audio builtin: client fallback $vid: ${t.javaClass.simpleName}: ${t.message}")
+            return null
+        }
+        for (pick in alt.asSequence().filter { it.stream.url != avoid?.url }.take(8)) {
+            val code = opens(pick.stream.url, pick.stream.headers)
+            if (code in 200..299) {
+                val now = System.currentTimeMillis()
+                val expireAt = urlExpireAt(pick.stream.url)
+                val expiresInMs = expireAt.takeIf { it > now + EXPIRE_MARGIN_MS }?.let { (it - now).coerceAtMost(KEEP_MS) }
+                val s = pick.stream.copy(expiresInMs = expiresInMs)
+                Logbook.log("audio builtin: streams=${alt.size} picked=${pick.format}/${pick.kbps}/${pick.itag} client=${pick.client} code=$code info=${now - ti} ms total=${now - startedAt} ms ($how, $label)")
+                return s
+            }
+            Logbook.log("audio builtin: client ${pick.client}/${pick.itag} refused ($code) for ${label.take(60)}")
+        }
+        return null
+    }
+
     /** Opens a stream address for a 1 KB range read: the HTTP code, or a negative value when it could not be reached. */
     private fun opens(url: String, headers: Map<String, String>): Int = runCatching {
         com.music.spotui.extensions.MediaHttp
@@ -225,27 +251,7 @@ object BuiltinAudio {
         // A kept address was refused: try another YouTube client's streams first (visionOS / iOS
         // need no PoToken), then NewPipeExtractor's usual streams. Only reached on a refusal.
         if (fresh) {
-            val vid = YouTubeSource.videoId(hitUrl)
-            if (vid != null) {
-                val alt = runCatching { YouTubeSource.clientAudioStreams(vid) }.getOrElse { t ->
-                    Logbook.log("audio builtin: client fallback $vid: ${t.javaClass.simpleName}: ${t.message}")
-                    emptyList()
-                }
-                // Hand the player only an address that really opens: the clients' own addresses
-                // are checked first, one by one (a refused client's URL is not returned).
-                for (pick in alt.asSequence().filter { it.stream.url != avoid?.url }.take(8)) {
-                    val code = opens(pick.stream.url, pick.stream.headers)
-                    if (code in 200..299) {
-                        val now = System.currentTimeMillis()
-                        val expireAt = urlExpireAt(pick.stream.url)
-                        val expiresInMs = expireAt.takeIf { it > now + EXPIRE_MARGIN_MS }?.let { (it - now).coerceAtMost(KEEP_MS) }
-                        val s = pick.stream.copy(expiresInMs = expiresInMs)
-                        Logbook.log("audio builtin: streams=${alt.size} picked=${pick.format}/${pick.kbps}/${pick.itag} client=${pick.client} code=$code info=${now - ti} ms total=${now - startedAt} ms ($how, $label)")
-                        return s to null
-                    }
-                    Logbook.log("audio builtin: client ${pick.client}/${pick.itag} refused ($code) for ${label.take(60)}")
-                }
-            }
+            clientPick(hitUrl, avoid, label, how, startedAt, ti)?.let { return it to null }
         }
         var info: org.schabi.newpipe.extractor.stream.StreamInfo? = null
         var infoErr: Throwable? = null
@@ -263,6 +269,9 @@ object BuiltinAudio {
         if (info == null) {
             val failure = "info ${infoErr?.javaClass?.simpleName}: ${infoErr?.message}"
             Logbook.log("audio builtin: info failed for $hitUrl ($how, ${System.currentTimeMillis() - ti} ms): $failure")
+            // YouTube's bot check refuses the ordinary clients for some videos; the visionOS /
+            // iOS clients may still answer. Checked before the song is given up on.
+            clientPick(hitUrl, avoid, label, how, startedAt, ti)?.let { return it to null }
             return null to failure
         }
         // A refused address is skipped; a fresh retry prefers another container (WebM/Opus) over
@@ -359,10 +368,19 @@ object BuiltinAudio {
         Logbook.log("audio builtin: ${candidates.size} match(es) for $label (search ${t2 - t0} ms): " +
             candidates.take(4).joinToString(" | ") { "${it.second} \"${it.first.name}\" by ${it.first.uploader} (${it.first.durationSec}s)" })
         var lastFailure: String? = null
-        for ((hit, how) in candidates.take(6)) {
+        var extraAdded = false
+        var i = 0
+        while (i < candidates.size && i < 6) {
+            val (hit, how) = candidates[i++]
             val (stream, failure) = streamFor(hit.url, how, label, t0, fresh, avoid)
             if (stream != null) return stream
             lastFailure = failure
+            // This upload is refused by YouTube's bot check: try the song's other uploads too.
+            if (!extraAdded && failure?.contains("SignInConfirmNotBot", true) == true) {
+                extraAdded = true
+                runCatching { YouTubeSource.audioCandidates(track.title, track.artist, track.durationMs) }
+                    .getOrNull().orEmpty().forEach { add(it, "retry") }
+            }
         }
         lastFailure?.let { Logbook.log("audio builtin: every candidate failed for $label: $it") }
         return null
