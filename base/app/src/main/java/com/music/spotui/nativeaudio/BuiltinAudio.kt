@@ -259,7 +259,7 @@ object BuiltinAudio {
             return null to failure
         }
         // M4A (AAC) first: it plays everywhere; any other audio stream (Opus/WebM) second.
-        fun bestM4a(list: List<AudioStream>): AudioStream? {
+        fun bestM4a(list: List<org.schabi.newpipe.extractor.stream.AudioStream>): org.schabi.newpipe.extractor.stream.AudioStream? {
             val m4a = list.filter { it.format == MediaFormat.M4A }
             return m4a.filter { it.averageBitrate in 1..320 }.maxByOrNull { it.averageBitrate }
                 ?: m4a.maxByOrNull { it.averageBitrate }
