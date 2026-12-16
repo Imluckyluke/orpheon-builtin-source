@@ -40,7 +40,7 @@ object SolidAudio {
 
     private fun joox(t: TrackInfo): AudioStream? {
         val rows = gdSearch("joox", "${t.title} ${t.artist}")
-        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
+        val hit = pick(rows, t, { str(it, "name").orEmpty() }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
         val id = str(hit, "id") ?: return null
         val url = gdUrl("joox", id) ?: return null
         if (!safe(url) || !host(url, "joox.com")) return null
@@ -53,7 +53,7 @@ object SolidAudio {
 
     private fun netease(t: TrackInfo): AudioStream? {
         val rows = gdSearch("netease", "${t.title} ${t.artist}")
-        val hit = pick(rows, t, { str(it, "name") }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
+        val hit = pick(rows, t, { str(it, "name").orEmpty() }, { arr(it, "artist") }, { num(it, "duration") }) ?: return null
         val id = str(hit, "id") ?: return null
         val url = gdUrl("netease", id)?.let(::httpsMusic126) ?: return null
         if (!safe(url) || !host(url, "music.126.net")) return null
@@ -113,7 +113,7 @@ object SolidAudio {
             val o = e as? JsonObject ?: continue
             if (bool(o, "is_streamable") != true || bool(o, "is_available") != true || bool(o, "is_stream_gated") == true) continue
             val id = str(o, "id") ?: continue
-            val artist = (o["user"] as? JsonObject)?.let { str(it, "name") }.orEmpty()
+            val artist = (o["user"] as? JsonObject)?.let { str(it, "name").orEmpty() }.orEmpty()
             if (!titleOk(str(o, "title").orEmpty(), t.title) || !artistOk(listOf(artist), t)) continue
             if (!durOk(t.durationMs, num(o, "duration") * 1000.0)) continue
             val stream = json("https://api.audius.co/v1/tracks/${java.net.URLEncoder.encode(id, "UTF-8")}/stream?no_redirect=true")
