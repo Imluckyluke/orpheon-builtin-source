@@ -2273,11 +2273,18 @@ object SongPlayer {
     private suspend fun checkLibrary(uris: List<String>): LibraryCheck {
         if (uris.isEmpty()) return LibraryCheck(emptySet(), emptySet(), false)
         val now = SystemClock.elapsedRealtime()
+        // Likes kept on this phone (catalog / built-in-source ids) never go to Spotify.
+        val (local, remote) = uris.partition { it.startsWith(SPOTIFY_TRACK_PREFIX) && com.music.spotui.data.preferences.LocalLikes.handles(trackIdOf(it)) }
+        val out = local.filterTo(mutableSetOf()) { com.music.spotui.data.preferences.LocalLikes.isLiked(trackIdOf(it)) }
+        main.post {
+            for (u in local) { library[u] = u in out; savedAt[u] = now }
+        }
+        if (remote.isEmpty()) return LibraryCheck(out, emptySet(), false)
         // A page prefetch and the page opening ask for the same list within a second, and the
         // rows of a list ask again for what the list just confirmed: only what is unknown (or
         // old enough to have changed elsewhere) goes to Spotify.
-        val (known, unknown) = uris.partition { library.containsKey(it) && now - (savedAt[it] ?: 0L) < SAVED_FRESH_MS }
-        val out = known.filterTo(mutableSetOf()) { library[it] == true }
+        val (known, unknown) = remote.partition { library.containsKey(it) && now - (savedAt[it] ?: 0L) < SAVED_FRESH_MS }
+        out += known.filter { library[it] == true }
         if (unknown.isEmpty()) return LibraryCheck(out, emptySet(), false)
         val flags = savedFlags(unknown) ?: return LibraryCheck(out, emptySet(), true)
         val saved = unknown.filterIndexed { i, _ -> flags.getOrNull(i) == true }.toSet()
@@ -2324,11 +2331,35 @@ object SongPlayer {
     /** Every like / unlike of a track the moment it is tapped (and its undo): track id, liked. */
     val likedTaps = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
 
-    /** Like / unlike a track by id. */
-    fun setTrackSaved(trackId: String, on: Boolean) {
+    /** Like / unlike a track by id; [song] is kept for a local like's Liked Songs row. */
+    fun setTrackSaved(trackId: String, on: Boolean, song: SongsModel? = null) {
         if (trackId.isBlank()) return
         Haptics.toggle(on)
+        // The built-in source's own results and catalog tracks have no Spotify library entry:
+        // keep the like on this phone instead of failing and undoing it.
+        if (com.music.spotui.data.preferences.LocalLikes.handles(trackId)) {
+            val uri = SPOTIFY_TRACK_PREFIX + trackId
+            com.music.spotui.data.preferences.LocalLikes.set(trackId, on, song ?: localLikeSnapshot(trackId))
+            onLibraryItem(uri, on)
+            likedTaps.tryEmit(trackId to on)
+            likedChanges.value++
+            app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} on this phone (no Spotify entry)")
+            return
+        }
         setSaved(SPOTIFY_TRACK_PREFIX + trackId, on)
+    }
+
+    /** What to save for a local like when the caller only has the track id. */
+    private fun localLikeSnapshot(trackId: String): SongsModel? {
+        Graph.currentSongState.queue.value.firstOrNull { it.spotifyTrackId == trackId || it.url.endsWith(":$trackId") }
+            ?.let { return it }
+        val cs = Graph.currentSongState
+        if (currentTrackId == trackId && cs.title.value.isNotBlank()) return SongsModel(
+            id = cs.songId.value, title = cs.title.value, album = cs.album.value, singer = cs.singer.value,
+            coverUri = cs.coverUri.value, url = SPOTIFY_TRACK_PREFIX + trackId, spotifyTrackId = trackId,
+        )
+        return com.music.spotui.data.preferences.getRecentItems(Graph.app)
+            .firstOrNull { it.spotifyTrackId == trackId }?.toSong()
     }
 
     /** Save / remove any item (album, playlist, track, artist, show, episode) in the user's library. */
@@ -2339,6 +2370,13 @@ object SongPlayer {
         onLibraryItem(uri, on)
         val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
         if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+        // A catalog / built-in-source id: kept here, never sent to Spotify (which has no entry).
+        if (track && com.music.spotui.data.preferences.LocalLikes.handles(trackIdOf(uri))) {
+            com.music.spotui.data.preferences.LocalLikes.set(trackIdOf(uri), on, localLikeSnapshot(trackIdOf(uri)))
+            likedChanges.value++
+            app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} on this phone (no Spotify entry)")
+            return
+        }
         val write = libraryWrites.incrementAndGet()
         // No connection: the change stays on screen and is sent when the network is back.
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {

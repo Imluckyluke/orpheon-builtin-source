@@ -56,7 +56,7 @@ fun List<HomeSection>.withoutDj(): List<HomeSection> =
  * podcasts and audiobooks chips keep none of it; nothing while the feed has nothing yet.
  */
 fun homeShortcuts(grid: List<HomeItem>?, feedEmpty: Boolean, facet: String, likedName: String, accountless: Boolean = false): List<HomeItem>? = when {
-    accountless -> grid?.take(8) ?: emptyList()
+    accountless -> (grid ?: emptyList()).withLikedFirst(likedName)
     grid != null -> grid.withLikedFirst(likedName)
     feedEmpty || (facet.isNotEmpty() && !facet.startsWith("music")) -> null
     else -> emptyList<HomeItem>().withLikedFirst(likedName)

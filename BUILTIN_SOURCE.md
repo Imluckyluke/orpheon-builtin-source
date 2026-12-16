@@ -37,7 +37,15 @@ Changes on top of upstream:
   account, built from the accountless catalog (albums and artists from a few broad searches, the
   user's recent artists first).
 - `base/app/src/main/java/com/music/spotui/data/api/Api.kt`: an album / artist page of a catalog
-  provider opens without a Spotify account.
+  provider opens without a Spotify account, and Liked Songs shows the likes kept on the phone.
+- `base/app/src/main/java/com/music/spotui/data/preferences/LocalLikes.kt` (new): liked songs kept
+  on this phone for the built-in source's own results (`yt_<videoId>`) and catalog tracks
+  (`deezer.<id>`), which Spotify's library cannot take.
+- `base/app/src/main/java/com/music/spotui/di/SongPlayer.kt`: a like of a local / catalog track is
+  kept in [LocalLikes] instead of being sent to Spotify and undone.
+- `base/app/src/main/java/com/music/spotui/ui/components/LyricsShare.kt` / `ShareCard.kt` /
+  `LyricsShareSheet.kt`: the picked lyric lines render as a 1080x1920 card and can go straight to
+  Instagram's Story composer (or any app through the system chooser), besides sharing as text.
 - `base/app/src/main/java/com/music/spotui/extensions/MediaDataSource.kt`: a stream's own
   User-Agent header is kept (the system agent is only a fallback), so googlevideo addresses
   tied to a client's user agent play instead of returning HTTP 403.

@@ -809,20 +809,26 @@ class Api constructor(
      * with [full] (a pull-to-refresh), every page is read.
      */
     suspend fun getLikedPage(full: Boolean = false): Flow<Response<ContextPageModel>> = flow {
-        fun page(tracks: List<SongsModel>, complete: Boolean) = ContextPageModel(
-            uri = "spotify:collection:tracks",
-            type = "liked",
-            name = context.getString(R.string.lbl_liked_songs),
-            coverUri = "",
-            ownerName = ProfileCache.name.orEmpty(),
-            ownerAvatar = ProfileCache.imageUrl.orEmpty(),
-            metaLine = context.resources.getQuantityString(R.plurals.lbl_n_songs, tracks.size, tracks.size),
-            tracks = tracks,
-            complete = complete,
-        )
+        fun page(tracks: List<SongsModel>, complete: Boolean): ContextPageModel {
+            // Likes kept on this phone (catalog / built-in-source songs) lead the list.
+            val all = (com.music.spotui.data.preferences.LocalLikes.all() + tracks)
+                .distinctBy { it.spotifyTrackId.ifBlank { it.url } }
+            return ContextPageModel(
+                uri = "spotify:collection:tracks",
+                type = "liked",
+                name = context.getString(R.string.lbl_liked_songs),
+                coverUri = "",
+                ownerName = ProfileCache.name.orEmpty(),
+                ownerAvatar = ProfileCache.imageUrl.orEmpty(),
+                metaLine = context.resources.getQuantityString(R.plurals.lbl_n_songs, all.size, all.size),
+                tracks = all,
+                complete = complete,
+            )
+        }
         if (LikedCache.tracks == null) LikedCache.tracks = withContext(Dispatchers.IO) { ScreenCache.liked.read() }
         LikedCache.tracks?.let { emit(Response.Success(page(it, true))) } ?: emit(Response.Loading())
-        if (!ready()) { if (LikedCache.tracks == null) emit(Response.Error(notSignedIn())); return@flow }
+        // No music account: Liked Songs is what this phone kept, empty or not, not an error.
+        if (!ready()) { emit(Response.Success(page(emptyList(), true))); return@flow }
         val known = LikedCache.tracks
         if (!full && known != null) {
             val at = withContext(Dispatchers.IO) { ScreenCache.likedFullAt() }
@@ -1088,7 +1094,7 @@ class Api constructor(
     /** Flat library (Android Auto, pickers): Liked Songs, playlists, then albums. */
     suspend fun getLibrary(): Flow<Response<List<LibraryEntry>>> = flow {
         HomeCache.library?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { if (HomeCache.library == null) emit(Response.Error(notSignedIn())); return@flow }
+        if (!ready()) { emit(Response.Success(listOf(likedEntry()))); return@flow }
         runCatching {
             val playlists = api.playlists.mine().map(::playlistEntry)
             val albums = libraryLevel(null, LibraryFilter.ALBUMS).mapNotNull(::entryOf).filter { !it.isPlaylist }
@@ -1103,7 +1109,7 @@ class Api constructor(
     suspend fun getLibraryRoot(): Flow<Response<List<LibraryEntry>>> = flow {
         if (HomeCache.libraryRoot == null) HomeCache.libraryRoot = withContext(Dispatchers.IO) { ScreenCache.libraryRoot.read() }
         HomeCache.libraryRoot?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { if (HomeCache.libraryRoot == null) emit(Response.Error(notSignedIn())); return@flow }
+        if (!ready()) { emit(Response.Success(listOf(likedEntry()))); return@flow }
         runCatching { listOf(likedEntry()) + libraryLevel(null).mapNotNull(::entryOf) }.fold(
             onSuccess = { HomeCache.libraryRoot = it; ScreenCache.libraryRoot.write(it); PagePrefetch.schedule(it); emit(Response.Success(it)) },
             onFailure = { Log.e("Api", "getLibraryRoot failed", it); if (HomeCache.libraryRoot == null) emit(Response.Error(it.message ?: "error")) },

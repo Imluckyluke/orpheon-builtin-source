@@ -119,6 +119,7 @@ import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.rememberFrameClock
+import com.music.spotui.ui.components.LyricsShareSheet
 import com.music.spotui.ui.components.shareLyricLines
 import com.music.spotui.ui.viewmodel.LyricsViewModel
 import app.myspoti.engine.R
@@ -517,6 +518,7 @@ fun LyricsScreen(
     // Lines picked to share: a long press on a line, or "Share lyrics" in the menu, starts it.
     val selecting by vm.selecting.collectAsState()
     val picked by vm.picked.collectAsState()
+    var shareOpen by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(Unit) { onDispose { vm.stopSelecting() } }
     // What the song means, from Genius: asked once the lyrics are there; the button shows only when it says something.
@@ -703,8 +705,8 @@ fun LyricsScreen(
                 if (selecting) LyricsSelectionBar(
                     palette = palette,
                     canShare = picked != null,
-                    onCancel = { vm.stopSelecting() },
-                    onShare = { picked?.let { shareLyricLines(context, l, it, title, artist); vm.stopSelecting() } },
+                    onCancel = { shareOpen = false; vm.stopSelecting() },
+                    onShare = { if (picked != null) shareOpen = true },
                 ) else LyricsControls(
                     palette = palette,
                     position = position,
@@ -717,6 +719,15 @@ fun LyricsScreen(
                     onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
                     onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text) },
                     modifier = Modifier.revealIn(reveal, 0.5f, 16f, span = 0.5f),
+                )
+                val pickedRange = picked
+                if (selecting && shareOpen && pickedRange != null) LyricsShareSheet(
+                    lyrics = l,
+                    range = pickedRange,
+                    title = title,
+                    artist = artist,
+                    coverUri = com.music.spotui.di.Graph.currentSongState.coverUri.value,
+                    onDismiss = { shareOpen = false; vm.stopSelecting() },
                 )
             }
         }

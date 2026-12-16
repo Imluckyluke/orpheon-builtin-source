@@ -29,6 +29,11 @@
     <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
+    <!-- The lyrics share card's Story button: whether Instagram is installed (Android 11+ package visibility). -->
+    <queries>
+        <package android:name="com.instagram.android" />
+    </queries>
+
     <application
         android:name="app.myspoti.MyspotiApplication"
         android:allowBackup="false"

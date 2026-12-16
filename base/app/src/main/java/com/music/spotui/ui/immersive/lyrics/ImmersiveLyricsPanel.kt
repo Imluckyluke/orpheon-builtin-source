@@ -139,6 +139,7 @@ import androidx.compose.ui.unit.Constraints
 import com.music.spotui.ui.immersive.components.ImmersiveButton
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.glass
+import com.music.spotui.ui.components.LyricsShareSheet
 import com.music.spotui.ui.components.shareLyricLines
 
 /**
@@ -184,6 +185,7 @@ fun ImmersiveLyricsPanel(modifier: Modifier = Modifier, contentPadding: PaddingV
     }
     val selecting by vm.selecting.collectAsState()
     val picked by vm.picked.collectAsState()
+    var shareOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     // Back and closing the panel end the picking before anything else.
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(vm) { onDispose { vm.stopSelecting() } }
@@ -257,9 +259,18 @@ fun ImmersiveLyricsPanel(modifier: Modifier = Modifier, contentPadding: PaddingV
                     }
                     if (selecting) ShareBar(
                         canShare = picked != null,
-                        onCancel = { vm.stopSelecting() },
-                        onShare = { picked?.let { shareLyricLines(context, current.lyrics, it, title, artist); vm.stopSelecting() } },
+                        onCancel = { shareOpen = false; vm.stopSelecting() },
+                        onShare = { if (picked != null) shareOpen = true },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(contentPadding).padding(horizontal = Immersive.Gutter),
+                    )
+                    val pickedRange = picked
+                    if (selecting && shareOpen && pickedRange != null) LyricsShareSheet(
+                        lyrics = current.lyrics,
+                        range = pickedRange,
+                        title = title,
+                        artist = artist,
+                        coverUri = Graph.currentSongState.coverUri.value,
+                        onDismiss = { shareOpen = false; vm.stopSelecting() },
                     )
                 }
             }

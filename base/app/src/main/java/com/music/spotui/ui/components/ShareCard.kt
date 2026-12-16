@@ -54,6 +54,125 @@ object ShareCard {
         context.startActivity(chooser)
     }
 
+    /** A story card of [lines] (1–4) over the song's blurred cover, title and artist at the foot. */
+    suspend fun lyricCard(context: Context, lines: List<String>, title: String, artist: String, coverUri: String): File? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cover = loadCover(context, coverUri)
+                val card = renderLyrics(lines, title, artist, cover)
+                val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                dir.listFiles()?.filter { it.name.startsWith("lyric_") }?.forEach { it.delete() }
+                File(dir, "lyric_card.png").also { f ->
+                    f.outputStream().use { card.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
+            }.getOrNull()
+        }
+
+    /** Hands the card to Instagram's story composer; false when Instagram is not installed or refuses it. */
+    fun shareToInstagramStory(context: Context, file: File): Boolean {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        fun launch(intent: Intent): Boolean = runCatching {
+            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+        // Instagram's story-only action (no chooser to tap through).
+        val story = Intent("com.instagram.share.ADD_TO_STORY").apply {
+            setPackage("com.instagram.android")
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra("source_application", context.packageName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (story.resolveActivity(context.packageManager) != null && launch(story)) return true
+        // Its ordinary share screen: the Story option is the first one there.
+        val send = Intent(Intent.ACTION_SEND).apply {
+            setPackage("com.instagram.android")
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return launch(send)
+    }
+
+    /** The card to any app that takes an image (the system chooser). */
+    fun shareImage(context: Context, file: File, chooserTitle: String) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, chooserTitle).apply {
+            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    private fun renderLyrics(lines: List<String>, title: String, artist: String, cover: Bitmap?): Bitmap {
+        val out = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        drawBackdrop(c, paint, cover)
+
+        val text = lines.map { it.trim() }.filter { it.isNotEmpty() && it != "♪" }.take(6)
+        val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = when {
+                text.size <= 1 -> 118f
+                text.size == 2 -> 96f
+                text.size <= 4 -> 78f
+                else -> 64f
+            }
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        val textW = W - 180
+        val layout = StaticLayout.Builder.obtain(text.joinToString("\n"), 0, text.joinToString("\n").length, body, textW)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(0f, 1.12f)
+            .setMaxLines(6)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        // A soft quote mark above the words.
+        val quote = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 255, 255, 255); textSize = 190f
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        }
+        c.drawText("“", 92f, 470f, quote)
+        val y = ((H - layout.height) / 2f - 40f).coerceAtLeast(560f)
+        c.save(); c.translate(90f, y); layout.draw(c); c.restore()
+
+        val footY = H - 320f
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textSize = 44f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 255, 255, 255); textSize = 36f; textAlign = Paint.Align.CENTER
+        }
+        c.drawText(title, W / 2f, footY, titlePaint)
+        c.drawText(artist, W / 2f, footY + 54f, artistPaint)
+        val mark = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(170, 255, 255, 255); textSize = 36f; textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.12f
+        }
+        c.drawText("ORPHEON", W / 2f, H - 130f, mark)
+        return out
+    }
+
+    private fun drawBackdrop(c: Canvas, paint: Paint, cover: Bitmap?) {
+        c.drawColor(Color.rgb(18, 18, 18))
+        if (cover != null) {
+            val tiny = Bitmap.createScaledBitmap(cover, 16, 16, true)
+            c.drawBitmap(tiny, null, RectF(-200f, -200f, W + 200f, H + 200f), paint)
+        }
+        paint.shader = LinearGradient(0f, 0f, 0f, H.toFloat(),
+            intArrayOf(Color.argb(130, 0, 0, 0), Color.argb(185, 0, 0, 0), Color.argb(240, 0, 0, 0)), null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, W.toFloat(), H.toFloat(), paint)
+        paint.shader = null
+    }
+
     private fun loadCover(context: Context, uri: String): Bitmap? {
         if (uri.isBlank()) return null
         val bmp = runCatching {
@@ -113,7 +232,7 @@ object ShareCard {
             color = Color.argb(170, 255, 255, 255); textSize = 40f; textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.12f
         }
-        c.drawText("Myspoti", W / 2f, H - 150f, mark)
+        c.drawText("ORPHEON", W / 2f, H - 150f, mark)
         return out
     }
 }
