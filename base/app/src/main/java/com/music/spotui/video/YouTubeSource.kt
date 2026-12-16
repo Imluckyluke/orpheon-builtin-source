@@ -26,6 +26,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import app.myspoti.extensions.AudioStream
@@ -282,6 +283,91 @@ object YouTubeSource {
     class ClientAudio(val client: String, val itag: Int, val format: String, val kbps: Int?, val stream: AudioStream)
 
     /**
+     * Audio streams from YouTube's ANDROID_VR player response (the Oculus client), asked straight
+     * from InnerTube. It often answers where the Android / visionOS clients are refused by
+     * YouTube's "sign in to confirm you're not a bot" check, and its addresses are plain (no
+     * signature to deobfuscate). Used first by the built-in source.
+     */
+    private fun clientOrder(): Comparator<ClientAudio> = compareBy<ClientAudio> {
+        if (it.format == "M4A") {
+            if (it.kbps != null && it.kbps in 1..320) 0 else 1
+        } else 2
+    }.thenByDescending { it.kbps ?: 0 }
+
+    private fun androidVrStreams(videoId: String): List<ClientAudio> {
+        init()
+        checkInterrupted()
+        val loc = Locale.getDefault()
+        val localization = Localization(loc.language, loc.country.ifBlank { null })
+        val ua = org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getAndroidUserAgent(localization)
+        val client = buildJsonObject {
+            put("clientName", JsonPrimitive("ANDROID_VR"))
+            put("clientVersion", JsonPrimitive("1.60.19"))
+            put("androidSdkVersion", JsonPrimitive(32))
+            put("osName", JsonPrimitive("Android"))
+            put("osVersion", JsonPrimitive("12"))
+            put("hl", JsonPrimitive(loc.language.ifBlank { "en" }))
+            put("gl", JsonPrimitive(loc.country.ifBlank { "US" }))
+        }
+        val body = buildJsonObject {
+            put("context", buildJsonObject { put("client", client) })
+            put("videoId", JsonPrimitive(videoId))
+            put("contentCheckOk", JsonPrimitive(true))
+            put("racyCheckOk", JsonPrimitive(true))
+        }
+        val req = okhttp3.Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false")
+            .post(body.toString().toRequestBody())
+            .header("Content-Type", "application/json")
+            .header("User-Agent", ua)
+            .build()
+        val text = InterruptibleHttp.read(http.newCall(req)) {
+            if (!it.isSuccessful) throw IOException("ANDROID_VR player HTTP ${it.code}")
+            it.body?.string().orEmpty()
+        }
+        val root = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+            .parseToJsonElement(text) as? JsonObject ?: return emptyList()
+        val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.content
+        if (status != "OK") {
+            if (status != null) Log.w(TAG, "ANDROID_VR $videoId: $status")
+            return emptyList()
+        }
+        val formats = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }.orEmpty()
+        val out = ArrayList<ClientAudio>()
+        for (f in formats) {
+            fun str(k: String) = (f[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val mime = str("mimeType").orEmpty()
+            if (!mime.startsWith("audio/")) continue
+            val u = str("url") ?: continue
+            val itag = (f["itag"] as? JsonPrimitive)?.content?.toIntOrNull() ?: -1
+            val bitrate = (f["bitrate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+            val kbps = bitrate.takeIf { it > 0 }?.div(1000)
+            val mimeType = when {
+                mime.startsWith("audio/mp4") -> "audio/mp4"
+                mime.startsWith("audio/webm") -> "audio/webm"
+                else -> mime.substringBefore(';')
+            }
+            val codec = when {
+                mime.contains("mp4a") -> "aac"
+                mime.contains("opus") -> "opus"
+                else -> null
+            }
+            out += ClientAudio(
+                "android_vr", itag, if (mimeType == "audio/mp4") "M4A" else "WebM", kbps,
+                AudioStream(
+                    url = u, headers = MusicVideoController.streamHeaders(u), mimeType = mimeType,
+                    durationMs = str("approxDurationMs")?.toLongOrNull(), providerId = null, manifest = null,
+                    expiresInMs = null, bitDepth = null, sampleRate = null, codec = codec,
+                    source = if (kbps != null) "YouTube · $kbps kbps" else "YouTube",
+                ),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Audio streams straight from YouTube's visionOS and iOS player responses    /**
      * Audio streams straight from YouTube's visionOS and iOS player responses (the clients
      * NewPipeExtractor uses without a PoToken). Used as a second opinion when the ordinary
      * resolution's address is refused (HTTP 403), typically a video whose ANDROID client
@@ -327,6 +413,11 @@ object YouTubeSource {
         }
 
         val allOut = ArrayList<ClientAudio>()
+        // The Oculus client first: it answers where the others are bot-checked, with plain URLs.
+        runCatching { androidVrStreams(videoId) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { allOut += it }
+        if (firstOnly && allOut.isNotEmpty()) {
+            return allOut.distinctBy { it.stream.url }.sortedWith(clientOrder())
+        }
         for (client in listOf("visionos", "ios")) {
             val raw = try {
                 val response = when (client) {
@@ -392,16 +483,7 @@ object YouTubeSource {
         // next client's (the caller checks them until one opens).
         return allOut
             .distinctBy { it.stream.url }
-            .sortedWith(
-                compareBy<ClientAudio> {
-                    if (it.format == "M4A") {
-                        when {
-                            it.kbps != null && it.kbps in 1..320 -> 0
-                            else -> 1
-                        }
-                    } else 2
-                }.thenByDescending { it.kbps ?: 0 },
-            )
+            .sortedWith(clientOrder())
     }
 
     fun videoId(url: String): String? = YouTubeUrlKey.videoId(url)
