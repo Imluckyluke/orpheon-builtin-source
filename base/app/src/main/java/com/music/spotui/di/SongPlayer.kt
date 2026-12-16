@@ -16,6 +16,7 @@ import app.myspoti.host.android.NowPlayingInfo
 import app.myspoti.host.android.PlaybackService
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalFileMatch.isDeviceFile
+import com.music.spotui.data.preferences.toSong
 import com.music.spotui.data.local.LocalFileMatch.isUnmatchedLocal
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
