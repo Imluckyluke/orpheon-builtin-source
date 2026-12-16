@@ -367,7 +367,6 @@ object YouTubeSource {
     }
 
     /**
-     * Audio streams straight from YouTube's visionOS and iOS player responses    /**
      * Audio streams straight from YouTube's visionOS and iOS player responses (the clients
      * NewPipeExtractor uses without a PoToken). Used as a second opinion when the ordinary
      * resolution's address is refused (HTTP 403), typically a video whose ANDROID client
