@@ -46,6 +46,29 @@ internal class MediaDataSource : BaseDataSource(true), HttpDataSource {
         if (sent.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             System.getProperty("http.agent")?.let { fixed["User-Agent"] = it }
         }
+        // An HLS (m3u8) address: SoundCloud's streams. Its segments are fetched once into a
+        // local file and read from there, so the player sees one progressive stream.
+        val hls = dataSpec.uri.toString()
+        if (com.music.spotui.nativeaudio.HlsCache.isHls(hls)) {
+            val f = runCatching { com.music.spotui.nativeaudio.HlsCache.file(hls, sent) }.getOrNull()
+            if (f != null && f.length() > 0) {
+                val total = f.length()
+                val pos = dataSpec.position.coerceIn(0L, total)
+                val stream = java.io.FileInputStream(f)
+                var left = pos
+                while (left > 0) {
+                    val n = try { stream.skip(left) } catch (e: IOException) { -1L }
+                    if (n <= 0) break
+                    left -= n
+                }
+                input = stream
+                code = 200
+                toRead = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - pos
+                started = true
+                transferStarted(dataSpec)
+                return toRead
+            }
+        }
         val o = try {
             MediaHttp.open(dataSpec.uri.toString(), headers = sent, fixed = fixed, timeoutMs = TIMEOUT_MS)
         } catch (e: IOException) {

@@ -31,7 +31,7 @@ object SolidAudio {
     /** The audio of [track] from a fallback source, or null when none has a safe match. Blocks (IO). */
     fun resolve(track: TrackInfo): AudioStream? {
         if (track.title.isBlank() || track.artist.isBlank()) return null
-        val out = joox(track) ?: netease(track) ?: jiosaavn(track) ?: audius(track)
+        val out = joox(track) ?: netease(track) ?: soundcloud(track) ?: jiosaavn(track) ?: audius(track)
         out?.also { Logbook.log("audio builtin: ${track.title}: fallback ${it.source}") }
         return out
     }
@@ -60,6 +60,73 @@ object SolidAudio {
         val head = range(url) ?: return null
         val flac = head.size >= 4 && head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() && head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
         return stream(url, if (flac) "flac" else "mp3", if (flac) "audio/flac" else "audio/mpeg", t, if (flac) "NetEase · FLAC" else "NetEase · MP3")
+    }
+
+    // ── SoundCloud ──
+
+    @Volatile private var scClient: String? = null
+    @Volatile private var scClientAt = 0L
+
+    private fun soundcloud(t: TrackInfo): AudioStream? {
+        val cid = scClientId() ?: return null
+        val q = java.net.URLEncoder.encode("${t.title} ${t.artist}", "UTF-8")
+        val root = json("https://api-v2.soundcloud.com/search/tracks?q=$q&client_id=$cid&limit=15") as? JsonObject ?: return null
+        val rows = root["collection"] as? JsonArray ?: return null
+        var hit: JsonObject? = null
+        for (e in rows) {
+            val o = e as? JsonObject ?: continue
+            if (bool(o, "streamable") != true) continue
+            val policy = str(o, "policy").orEmpty()
+            if (policy == "BLOCK" || policy == "SNIP") continue
+            val artist = (o["user"] as? JsonObject)?.let { str(it, "username") }.orEmpty()
+            if (!titleOk(str(o, "title").orEmpty(), t.title) || !artistOk(listOf(artist), t)) continue
+            if (!durOk(t.durationMs, num(o, "duration"))) continue
+            if (hit != null) return null // more than one: not safe
+            hit = o
+        }
+        val track = hit ?: return null
+        val auth = str(track, "track_authorization")
+        val transcodings = ((track["media"] as? JsonObject)?.get("transcodings") as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }.orEmpty()
+        // A progressive address may exist on older uploads: use it as it is.
+        for (tr in transcodings) {
+            if (str(tr["format"] as? JsonObject, "protocol") != "progressive") continue
+            val u = resolveTranscoding(tr, cid, auth) ?: continue
+            if (range(u) != null) return stream(u, "mp3", "audio/mpeg", t, "SoundCloud · MP3")
+        }
+        // Current uploads are HLS: return the playlist; the player fetches its segments once.
+        val hls = transcodings.firstOrNull { str(it["format"] as? JsonObject, "protocol") == "hls" && str(it, "preset").orEmpty().startsWith("aac") }
+            ?: transcodings.firstOrNull { str(it["format"] as? JsonObject, "protocol") == "hls" }
+            ?: return null
+        val playlist = resolveTranscoding(hls, cid, auth) ?: return null
+        if (!body(playlist).orEmpty().contains("#EXTM3U")) return null
+        return stream(playlist, "aac", "application/x-mpegURL", t, "SoundCloud · AAC")
+    }
+
+    private fun resolveTranscoding(tr: JsonObject, cid: String, auth: String?): String? {
+        val base = str(tr, "url") ?: return null
+        val sep = if (base.contains('?')) '&' else '?'
+        var u = base + sep + "client_id=" + java.net.URLEncoder.encode(cid, "UTF-8")
+        if (!auth.isNullOrBlank()) u += "&track_authorization=" + java.net.URLEncoder.encode(auth, "UTF-8")
+        val root = json(u) as? JsonObject ?: return null
+        return str(root, "url")?.takeIf { it.startsWith("https://") }
+    }
+
+    private fun scClientId(): String? {
+        val now = System.currentTimeMillis()
+        scClient?.let { if (now - scClientAt < 6 * 3_600_000L) return it }
+        val html = body("https://soundcloud.com/") ?: return null
+        val scripts = Regex("""src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)""""")
+            .findAll(html).map { it.groupValues[1] }.take(12).toList()
+        for (s in scripts) {
+            val js = body(s) ?: continue
+            val m = Regex("""client_id:"([a-zA-Z0-9]{32})"""").find(js)
+                ?: Regex("""client_id=([a-zA-Z0-9]{32})""").find(js)
+            val id = m?.groupValues?.get(1) ?: continue
+            scClient = id; scClientAt = now
+            return id
+        }
+        return null
     }
 
     // ── JioSaavn ──
@@ -168,6 +235,14 @@ object SolidAudio {
         headers.forEach { (k, v) -> b.header(k, v) }
         com.music.spotui.data.offline.InterruptibleHttp.read(YouTubeSource.http.newCall(b.build())) {
             if (!it.isSuccessful) null else json.parseToJsonElement(it.body?.string().orEmpty())
+        }
+    }.getOrNull()
+
+    private fun body(url: String, headers: Map<String, String> = emptyMap()): String? = runCatching {
+        val b = Request.Builder().url(url).header("User-Agent", UA)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        com.music.spotui.data.offline.InterruptibleHttp.read(YouTubeSource.http.newCall(b.build())) {
+            if (!it.isSuccessful) null else it.body?.string()
         }
     }.getOrNull()
 
