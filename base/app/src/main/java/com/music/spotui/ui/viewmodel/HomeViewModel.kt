@@ -78,8 +78,31 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
         val f = facet.value
         fetchedAt = System.currentTimeMillis()
         homeJob = viewModelScope.launch(Dispatchers.IO) {
-            repository.provideHomeFeed(f).collect { feed ->
-                _home.value = feed
+            // Spotify's personalized feed needs an account. A phone without one (or one whose
+            // feed cannot answer) gets shelves from the same accountless catalog the search
+            // uses, after a short grace period for the account's own feed to arrive.
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val fallbackJob = launch {
+                kotlinx.coroutines.delay(1_200)
+                if (done.get()) return@launch
+                val fallback = runCatching { com.music.spotui.data.api.BuiltinHome.feed() }.getOrNull()
+                if (fallback != null && done.compareAndSet(false, true)) _home.value = Response.Success(fallback)
+            }
+            try {
+                repository.provideHomeFeed(f).collect { feed ->
+                    when {
+                        feed is Response.Success && feed.data.sections.isNotEmpty() -> {
+                            fallbackJob.cancel()
+                            if (done.compareAndSet(false, true)) _home.value = feed
+                        }
+                        feed is Response.Loading -> if (!done.get()) _home.value = feed
+                        // An error / an empty feed: the fallback job decides what the screen shows.
+                        else -> Unit
+                    }
+                }
+            } finally {
+                fallbackJob.join()
+                if (!done.get()) _home.value = Response.Error("home")
             }
         }
     }

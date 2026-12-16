@@ -657,14 +657,14 @@ class Api constructor(
     suspend fun getArtistOverview(artistName: String, knownArtistId: String = ""): Flow<Response<ArtistOverviewModel>> = flow {
         emit(Response.Loading())
         if (artistName.isBlank() && knownArtistId.isBlank()) { emit(Response.Success(ArtistOverviewModel(name = artistName))); return@flow }
-        if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
         val uri = when {
-            // An artist of a catalog provider: its own page.
+            // An artist of a catalog provider: its own page, no music account needed.
             knownArtistId.contains(':') -> knownArtistId
             knownArtistId.isNotBlank() -> "spotify:artist:$knownArtistId"
             else -> runCatching { findArtist(artistName) }.getOrNull()?.uri
         }
         if (uri == null) { emit(Response.Error(context.getString(R.string.artist_not_found))); return@flow }
+        if (!uri.contains(':') && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
         // Shown again within a few minutes (back, the releases page, another tap): from memory,
         // without asking Spotify for the page and the whole discography once more.
         ArtistCache.map[uri]?.let { (at, cached) ->
@@ -902,18 +902,18 @@ class Api constructor(
 
     suspend fun getAlbumPage(asked: String, stored: Boolean = true): Flow<Response<ContextPageModel>> = flow {
         emit(Response.Loading())
-        // An album of a catalog provider (a whole uri): its own page, read from that provider and not kept on storage.
-        val other = asked.contains(':')
-        if (other && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
+        // An album of a catalog provider (a whole uri): its own page, read from that provider
+        // and not kept on storage. It needs no music account: the catalog chain answers it.
         val albumId = asked
         val onSpotify = !albumId.contains(':')
+        if (onSpotify && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
         val uri = if (onSpotify) "spotify:album:$albumId" else albumId
         val saved = if (stored && onSpotify) withContext(Dispatchers.IO) { ScreenCache.albumPage(albumId).read() } else null
         if (saved != null) {
             SongPlayer.registerContext(saved.tracks.map { it.url }, uri)
             emit(Response.Success(saved))
         }
-        if (!ready()) { if (saved == null) emit(Response.Error(notSignedIn())); return@flow }
+        if (onSpotify && !ready()) { if (saved == null) emit(Response.Error(notSignedIn())); return@flow }
         val (album, tracks) = runCatching {
             coroutineScope {
                 val a = async { api.catalog.album(uri) }

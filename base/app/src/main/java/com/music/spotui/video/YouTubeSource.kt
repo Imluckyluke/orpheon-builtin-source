@@ -137,7 +137,7 @@ object YouTubeSource {
         }
     }
 
-    private val excluded = Regex("""(?i)\b(lyrics?|paroles|cover|remix|reaction|karaok[eé]|slowed|sped ?up|nightcore|8d|instrumentale?|extended|tutorial|piano|guitar)\b""")
+    private val excluded = Regex("""(?i)\b(lyrics?|paroles|cover|remix(?:ed)?|reaction|karaok[eé]|slowed|sped ?up|nightcore|8d|instrumentale?|extended|tutorial|piano|guitar|mashup|medley|tribute|fanmade)\b""")
 
     /** Title words that must appear in a candidate's name (most of them). */
     private fun titleMatches(candidate: String, title: String): Boolean {
@@ -147,7 +147,9 @@ object YouTubeSource {
             .split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length > 1 }
         if (words.isEmpty()) return norm(candidate).contains(norm(title))
         val candidateWords = elided(folded(candidate)).split(Regex("""[^\p{L}\p{N}]+""")).toSet()
-        return words.count { it in candidateWords } >= (words.size * 0.6).coerceAtLeast(1.0)
+        // 80% of the title's words: "Alan Ke Nistam" is not "Alan Ke Aslan", "Funk Triste" is
+        // not "Funk Triste (Ao Vivo)" (the version word is in brackets and ignored).
+        return words.count { it in candidateWords } >= (words.size * 0.8)
     }
 
     /**
@@ -172,6 +174,7 @@ object YouTubeSource {
         val hits = search("$title $main audio", YoutubeSearchQueryHandlerFactory.VIDEOS)
         return hits.firstOrNull { h ->
             titleMatches(h.name, title) && !excluded.containsMatchIn(h.name) &&
+                (sameArtist(h, main) || officialChannel(h) || artistInTitle(h, main)) &&
                 durationMs > 0 && kotlin.math.abs(h.durationSec * 1000 - durationMs) <= 2500
         }
     }
@@ -185,40 +188,83 @@ object YouTubeSource {
      */
     fun audioCandidates(title: String, artist: String, durationMs: Long): List<Hit> {
         val main = artist.substringBefore(",").trim()
-        fun rank(hits: List<Hit>, windowMs: Long): List<Hit> = hits
+        fun rank(hits: List<Hit>, windowMs: Long, officialOnly: Boolean): List<Hit> = hits
             .filter { it.durationSec > 0 && it.name.isNotBlank() && titleMatches(it.name, title) && !excluded.containsMatchIn(it.name) }
+            .filter { h -> !officialOnly || sameArtist(h, main) || officialChannel(h) || artistInTitle(h, main) }
             .filter { durationMs <= 0 || kotlin.math.abs(it.durationSec * 1000 - durationMs) <= windowMs }
             .sortedBy { h ->
                 val d = if (durationMs > 0) kotlin.math.abs(h.durationSec * 1000 - durationMs) else 0L
-                d - (if (sameArtist(h, main)) 1_500 else 0) - (if (h.uploader.contains("Topic", ignoreCase = true)) 1_000 else 0)
+                d - (if (sameArtist(h, main)) 1_500 else 0) - (if (officialChannel(h)) 1_000 else 0)
             }
             .distinctBy { it.url }
 
         val music = runCatching { search("$title $main", YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
         val plain = runCatching { search("$title $main audio", YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
-        val strict = rank(music + plain, 8_000)
+        val strict = rank(music + plain, 8_000, officialOnly = true)
         if (strict.isNotEmpty()) return strict.take(4)
 
-        // Title only (no artist): catches a song whose catalog artist is wrong or missing.
+        // The artist metadata may be wrong: title alone, but only a tight length match from an
+        // official channel (or the same artist) is accepted. Otherwise nothing, rather than a
+        // different song that happens to share a word ("Funk Triste" by another artist).
         val byTitleMusic = runCatching { search(title, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
         val byTitleVideo = runCatching { search("$title audio", YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
-        val loose = rank(byTitleMusic + byTitleVideo, 20_000)
-        if (loose.isNotEmpty()) return loose.take(4)
-        // Still nothing near the stated length: the title's best plain match (closest length).
-        return rank(byTitleMusic + byTitleVideo, 48 * 3_600_000L).take(2)
+        return rank(byTitleMusic + byTitleVideo, 5_000, officialOnly = true).take(2)
     }
 
     /**
      * Search results from YouTube for the built-in source's own search: YouTube Music's songs
      * first, then other videos, playable ones only (a known length, not a multi-hour mix).
+     *
+     * Originals come first: an upload from the artist's own auto-generated channel ("Artist -
+     * Topic", the art track) or a "VEVO" channel, then official audio/video uploads. Covers,
+     * remixes, lyric videos, karaoke, reactions and slowed/nightcore versions are left out
+     * unless the query itself asks for that kind (searching "song cover" still shows covers).
      */
     fun searchSongs(query: String, limit: Int = 20): List<Hit> {
         checkInterrupted()
         val music = runCatching { search(query, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }.getOrElse { emptyList() }
         val videos = if (music.size >= limit) emptyList() else runCatching { search(query, YoutubeSearchQueryHandlerFactory.VIDEOS) }.getOrElse { emptyList() }
+        val fromMusic = music.mapNotNull { videoId(it.url) }.toHashSet()
+        val asked = folded(query)
+
+        fun keep(h: Hit): Boolean {
+            if (h.durationSec !in 1..7200 || h.name.isBlank() || videoId(h.url) == null) return false
+            val title = folded(h.name)
+            // What the upload says between brackets, where a version is named ("(Cover)",
+            // "(Live at …)", "(Remix)"); a song actually called "Live Forever" is not dropped.
+            val brackets = Regex("""[\[(]([^)\]]*)[)\]]""").findAll(title)
+                .joinToString(" ") { it.groupValues[1] }
+            // Keep a kind when the user asked for it; drop the version otherwise.
+            if ("cover" !in asked && (Regex("""\bcover\b""").containsMatchIn(brackets) || title.contains("cover by") || title.contains("cover version"))) return false
+            if ("live" !in asked && (Regex("""\blive\b""").containsMatchIn(brackets) || Regex("""\blive (at|from|performance|version)\b""").containsMatchIn(title))) return false
+            if ("remix" !in asked && Regex("""\bremix\b""").containsMatchIn(brackets)) return false
+            if ("parody" !in asked && Regex("""\bparody\b""").containsMatchIn(brackets)) return false
+            if ("lyric" !in asked && Regex("""\blyric""").containsMatchIn(title)) return false
+            if (Regex("""\b(karaoke|instrumental|slowed|sped ?up|nightcore|extended)\b""").containsMatchIn(brackets)) return false
+            if (Regex("""\b8d audio\b|\breaction video\b|\bpiano cover\b|\bguitar cover\b|\btutorial\b|\bparoles\b|\bletra\b""").containsMatchIn(title)) return false
+            return true
+        }
+
+        fun score(h: Hit): Int {
+            val title = folded(h.name)
+            val up = folded(h.uploader)
+            var s = 0
+            // The artist's own auto-generated art track: the original recording.
+            if (up.endsWith("- topic")) s += 6
+            if (up.contains("vevo")) s += 4
+            if (Regex("""\bofficial (audio|music video|video|visualizer)\b""").containsMatchIn(title)) s += 3
+            if (Regex("""\baudio\b""").containsMatchIn(title)) s += 1
+            if (h.durationSec in 45..900) s += 1
+            if (videoId(h.url) in fromMusic) s += 2
+            if (Regex("""\b(hd|hq|4k|remaster(ed)?)\b""").containsMatchIn(title)) s -= 1
+            return s
+        }
+
+        // A stable sort keeps YouTube's own relevance order within equal scores (music before videos).
         return (music + videos)
-            .filter { it.durationSec in 1..7200 && it.name.isNotBlank() && videoId(it.url) != null }
             .distinctBy { videoId(it.url) }
+            .filter(::keep)
+            .sortedWith(compareByDescending(::score))
             .take(limit)
     }
 
@@ -280,6 +326,7 @@ object YouTubeSource {
             return if (deob.contains("&cpn=")) deob else deob + "&cpn=" + cpn
         }
 
+        val allOut = ArrayList<ClientAudio>()
         for (client in listOf("visionos", "ios")) {
             val raw = try {
                 val response = when (client) {
@@ -337,20 +384,22 @@ object YouTubeSource {
                 )
                 out += ClientAudio(client, itag, if (mimeType == "audio/mp4") "M4A" else "WebM", kbps, s)
             }
-            if (out.isNotEmpty()) {
-                return out.sortedWith(
-                    compareBy<ClientAudio> {
-                        if (it.format == "M4A") {
-                            when {
-                                it.kbps != null && it.kbps in 1..320 -> 0
-                                else -> 1
-                            }
-                        } else 2
-                    }.thenByDescending { it.kbps ?: 0 },
-                )
-            }
+            allOut += out
         }
-        return emptyList()
+        // Every client's streams, best first, so a refused client's address does not hide the
+        // next client's (the caller checks them until one opens).
+        return allOut
+            .distinctBy { it.stream.url }
+            .sortedWith(
+                compareBy<ClientAudio> {
+                    if (it.format == "M4A") {
+                        when {
+                            it.kbps != null && it.kbps in 1..320 -> 0
+                            else -> 1
+                        }
+                    } else 2
+                }.thenByDescending { it.kbps ?: 0 },
+            )
     }
 
     fun videoId(url: String): String? = YouTubeUrlKey.videoId(url)
@@ -465,6 +514,18 @@ object YouTubeSource {
     /** A title that says it is a clip (official / music video / clip officiel…). */
     fun looksLikeClip(name: String): Boolean =
         Regex("""(?i)\b(clip|official (music )?video|music video|vid[eé]o officielle|vid[eé]oclip|videoclip|official visualizer)\b""").containsMatchIn(name)
+
+    /** The uploader is the artist's own auto-generated art-track channel or a VEVO channel. */
+    private fun officialChannel(h: Hit): Boolean {
+        val u = folded(h.uploader)
+        return u.endsWith("- topic") || u.contains("vevo")
+    }
+
+    /** The artist's name is written in the upload's title ("JAY-Z & Kanye West - …"). */
+    private fun artistInTitle(h: Hit, artist: String): Boolean {
+        val a = norm(artist)
+        return a.isNotBlank() && norm(h.name).contains(a)
+    }
 
     fun sameArtist(h: Hit, artist: String): Boolean {
         val a = norm(artist.substringBefore(",").trim())

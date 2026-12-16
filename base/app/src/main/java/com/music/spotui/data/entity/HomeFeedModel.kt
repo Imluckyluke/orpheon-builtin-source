@@ -9,6 +9,8 @@ package com.music.spotui.data.entity
 data class HomeFeedModel(
     val greeting: String = "",
     val sections: List<HomeSection> = emptyList(),
+    /** Built from the accountless catalog (no Spotify feed): no Liked Songs tile, which needs an account. */
+    val accountless: Boolean = false,
 )
 
 /**
@@ -53,7 +55,8 @@ fun List<HomeSection>.withoutDj(): List<HomeSection> =
  * when the feed leads with a titled section (Liked Songs was then missing from Home, reported). The
  * podcasts and audiobooks chips keep none of it; nothing while the feed has nothing yet.
  */
-fun homeShortcuts(grid: List<HomeItem>?, feedEmpty: Boolean, facet: String, likedName: String): List<HomeItem>? = when {
+fun homeShortcuts(grid: List<HomeItem>?, feedEmpty: Boolean, facet: String, likedName: String, accountless: Boolean = false): List<HomeItem>? = when {
+    accountless -> grid?.take(8) ?: emptyList()
     grid != null -> grid.withLikedFirst(likedName)
     feedEmpty || (facet.isNotEmpty() && !facet.startsWith("music")) -> null
     else -> emptyList<HomeItem>().withLikedFirst(likedName)

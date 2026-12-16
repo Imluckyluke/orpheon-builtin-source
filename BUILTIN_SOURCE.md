@@ -23,8 +23,21 @@ Changes on top of upstream:
   PoToken), and falls back to title-only search when the catalog's artist metadata matches
   nothing.
 - `base/app/src/main/java/com/music/spotui/ui/viewmodel/SearchViewModel.kt`: search results
-  include playable YouTube results from the built-in source (`yt_<videoId>`), alongside the
-  catalog's results.
+  include playable YouTube results from the built-in source (`yt_<videoId>`) after the catalog's
+  own (originals, which find lyrics), the same recording only once.
+- `base/app/src/main/java/com/music/spotui/video/YouTubeSource.kt`: YouTube search drops
+  covers / remixes / lyric videos / karaoke / slowed variants unless the query asks for them, and
+  ranks the artist's own art track ("Artist - Topic") and VEVO channels first; the automatic
+  match is stricter (80% of the title's words, an official or the same artist's channel, length
+  within seconds) so a wrong cover is no longer played in a song's place.
+- `base/app/src/main/java/com/music/spotui/nativeaudio/BuiltinAudio.kt` (more): a refused stream
+  is checked against another client and another audio stream before being handed to the player,
+  and the artist / title are cleaned for the row and the lyrics lookup.
+- `base/app/src/main/java/com/music/spotui/data/api/BuiltinHome.kt` (new): Home without a music
+  account, built from the accountless catalog (albums and artists from a few broad searches, the
+  user's recent artists first).
+- `base/app/src/main/java/com/music/spotui/data/api/Api.kt`: an album / artist page of a catalog
+  provider opens without a Spotify account.
 - `base/app/src/main/java/com/music/spotui/extensions/MediaDataSource.kt`: a stream's own
   User-Agent header is kept (the system agent is only a fallback), so googlevideo addresses
   tied to a client's user agent play instead of returning HTTP 403.

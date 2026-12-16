@@ -63,8 +63,9 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     fun startRadioFromSong(song: SongsModel) {
         currentSongState.updateQueue(listOf(song))
         val seed = song.spotifyTrackId
-        // A song from the built-in source's own search has no Spotify id for recommendations.
-        if (seed.isBlank() || seed.startsWith("yt_")) return
+        // A song from the built-in source's own search (yt_<videoId>) or a catalog provider
+        // ("deezer.<id>") has no Spotify id for recommendations: nothing to seed.
+        if (seed.isBlank() || seed.startsWith("yt_") || seed.contains('.')) return
         viewModelScope.launch(Dispatchers.IO) {
             val recs = repository.provideRecommendations(listOf(seed))
             val current = currentSongState.queue.value
@@ -101,7 +102,11 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                 val base = meta
                 val yt = ytSongs.orEmpty()
                 val merged = when {
-                    base != null -> base.copy(songs = (yt + base.songs).distinctBy { it.spotifyTrackId.ifBlank { it.url } })
+                    // Originals first: the metadata catalog's rows (Deezer, YouTube Music's own
+                    // art tracks…), which carry the clean title/artist and find lyrics; the
+                    // stream source's own YouTube results fill in after them, the same
+                    // recording only once.
+                    base != null -> base.copy(songs = mergeSongs(base.songs, yt))
                     yt.isNotEmpty() -> SearchResults(songs = yt)
                     else -> null
                 } ?: return
@@ -144,6 +149,37 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             // Only a search that ran to its end (not one cut by the next letter, nor an error) is remembered.
             lastPublished?.let { RecentSearches.put(query, it) }
         }
+    }
+
+    private fun fold(x: String): String = java.text.Normalizer
+        .normalize(x.lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+        .replace(Regex("""\p{M}+"""), "")
+        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+        .trim()
+
+    private fun songKey(s: SongsModel): String = fold(s.title) + "|" + fold(s.singer.substringBefore(',').trim())
+
+    /**
+     * [originals] (the catalog's rows) as they are, then [extra] (the stream source's own
+     * results) without the recordings already there (same folded title and lead artist) and
+     * only up to [EXTRA_SONGS], so originals stay on top without drowning them.
+     */
+    private fun mergeSongs(originals: List<SongsModel>, extra: List<SongsModel>): List<SongsModel> {
+        val out = ArrayList<SongsModel>(originals.size + extra.size)
+        val seen = HashSet<String>()
+        for (s in originals) { out += s; seen.add(songKey(s)) }
+        var added = 0
+        for (s in extra) {
+            if (added >= EXTRA_SONGS) break
+            val k = songKey(s)
+            if (k == "|" || seen.add(k)) { out += s; added++ }
+        }
+        return out
+    }
+
+    private companion object {
+        /** How many of the stream source's own results are shown after the catalog's. */
+        const val EXTRA_SONGS = 10
     }
 
     /** The last searches by their text, for a few minutes; shared by every instance. */
