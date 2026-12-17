@@ -93,11 +93,19 @@ fun SavedInSheet(
     val folders = remember { androidx.compose.runtime.mutableStateListOf<Pair<String, String>>() }
     val folder = folders.lastOrNull()
 
+    fun localAsEditable(): List<com.music.spotui.data.api.EditablePlaylist> =
+        if (folder == null && com.music.spotui.data.local.LocalPlaylistStore.localMode())
+            com.music.spotui.data.local.LocalPlaylistStore.all().map {
+                com.music.spotui.data.api.EditablePlaylist(it.id, it.name, it.songs.size, it.songs.firstOrNull()?.coverUri, null)
+            }
+        else emptyList()
+
     LaunchedEffect(folder?.first) {
         // Only playlists the user can change (theirs and collaborative ones), level by level: the
-        // last list of the level at once, read again behind it.
-        playlists = com.music.spotui.data.api.EditablePlaylists.cachedLevel(folder?.first)
-        playlists = com.music.spotui.data.api.EditablePlaylists.level(folder?.first)
+        // last list of the level at once, read again behind it. The playlists kept on this phone
+        // lead (the account's own list may be empty when there is no music account).
+        playlists = localAsEditable() + com.music.spotui.data.api.EditablePlaylists.cachedLevel(folder?.first)
+        playlists = localAsEditable() + com.music.spotui.data.api.EditablePlaylists.level(folder?.first)
     }
     androidx.activity.compose.BackHandler(enabled = folders.isNotEmpty()) { folders.removeAt(folders.lastIndex) }
 
@@ -239,11 +247,17 @@ fun SavedInSheet(
                             }
                             return@items
                         }
-                        // Resolve membership lazily (cached per session in SpotifySync).
+                        // Resolve membership lazily (a local playlist from this phone, the rest from SpotifySync).
                         LaunchedEffect(pl.id, song.spotifyTrackId) {
-                            if (membership[pl.id] == null && song.spotifyTrackId.isNotBlank()) {
-                                membership[pl.id] = withContext(Dispatchers.IO) {
-                                    SpotifySync.playlistTrackIds(context, pl.id).contains(song.spotifyTrackId)
+                            if (membership[pl.id] == null) {
+                                if (pl.id.startsWith("local:")) {
+                                    val key = song.spotifyTrackId.ifBlank { song.url }
+                                    membership[pl.id] = com.music.spotui.data.local.LocalPlaylistStore.find(pl.id)
+                                        ?.songs?.any { it.spotifyTrackId.ifBlank { it.url } == key } == true
+                                } else if (song.spotifyTrackId.isNotBlank()) {
+                                    membership[pl.id] = withContext(Dispatchers.IO) {
+                                        SpotifySync.playlistTrackIds(context, pl.id).contains(song.spotifyTrackId)
+                                    }
                                 }
                             }
                         }
@@ -280,7 +294,12 @@ fun SavedInSheet(
                                     android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }
-                            if (saved) SpotifySync.removeTrackFromPlaylist(context, pl.id, song.spotifyTrackId, done)
+                            if (pl.id.startsWith("local:")) {
+                                val key = song.spotifyTrackId.ifBlank { song.url }
+                                if (saved) com.music.spotui.data.local.LocalPlaylistStore.remove(pl.id, key)
+                                else com.music.spotui.data.local.LocalPlaylistStore.add(pl.id, song)
+                                done(true)
+                            } else if (saved) SpotifySync.removeTrackFromPlaylist(context, pl.id, song.spotifyTrackId, done)
                             else SpotifySync.addTrackToPlaylist(context, pl.id, song.spotifyTrackId, done)
                         }
                     }
