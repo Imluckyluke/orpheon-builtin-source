@@ -142,10 +142,10 @@ object ShareCard {
             2 -> Color.rgb(29, 185, 84)
             else -> defaultText
         }
-        val mutedColor = if (light && ink == 0) Color.rgb(20, 20, 24) else textColor.copy(alpha = 0.78f)
+        val mutedColor = if (light && ink == 0) Color.rgb(20, 20, 24) else Color.argb(200, Color.red(textColor), Color.green(textColor), Color.blue(textColor))
         // A Persian/Arabic font of our own: the system fallback renders those glyphs badly.
         val persian = Regex("[\u0600-\u06FF]").containsMatchIn(lines.joinToString(" ") + title + artist)
-        val typeface = if (persian) runCatching { androidx.core.content.res.ResourcesCompat.getFont(context, app.myspoti.engine.R.font.vazirmatn) }.getOrNull() else null
+        val lyricTypeface = if (persian) runCatching { androidx.core.content.res.ResourcesCompat.getFont(context, app.myspoti.engine.R.font.vazirmatn) }.getOrNull() else null
 
         val text = lines.map { it.trim() }.filter { it.isNotEmpty() && it != "♪" }.take(6)
         val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -156,7 +156,7 @@ object ShareCard {
                 text.size <= 4 -> 78f
                 else -> 64f
             } * fontScale
-            typeface = typeface ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = lyricTypeface ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val textW = W - 180
         val layout = StaticLayout.Builder.obtain(text.joinToString("\n"), 0, text.joinToString("\n").length, body, textW)
@@ -176,7 +176,7 @@ object ShareCard {
 
         val footY = H - 320f
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = textColor; textSize = 44f * fontScale; typeface = typeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = textColor; textSize = 44f * fontScale; typeface = lyricTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
