@@ -104,7 +104,7 @@ fun SavedInSheet(
         // Only playlists the user can change (theirs and collaborative ones), level by level: the
         // last list of the level at once, read again behind it. The playlists kept on this phone
         // lead (the account's own list may be empty when there is no music account).
-        playlists = localAsEditable() + com.music.spotui.data.api.EditablePlaylists.cachedLevel(folder?.first)
+        playlists = localAsEditable() + com.music.spotui.data.api.EditablePlaylists.cachedLevel(folder?.first).orEmpty()
         playlists = localAsEditable() + com.music.spotui.data.api.EditablePlaylists.level(folder?.first)
     }
     androidx.activity.compose.BackHandler(enabled = folders.isNotEmpty()) { folders.removeAt(folders.lastIndex) }
