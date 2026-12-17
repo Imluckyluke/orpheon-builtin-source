@@ -105,7 +105,21 @@ fun SavedInSheet(
         val name = newName.trim().ifBlank { context.getString(R.string.my_playlist) }
         creating = false
         newName = ""
-        SpotifySync.createPlaylistWithTrack(context, name, song.spotifyTrackId, folderUri = folder?.first)
+        // No music account: the playlist is kept on this phone; add the very song that was tapped
+        // and say it, so the sheet closing is not mistaken for nothing happening.
+        if (com.music.spotui.data.local.LocalPlaylistStore.localMode()) {
+            val pl = com.music.spotui.data.local.LocalPlaylistStore.create(name)
+            com.music.spotui.data.local.LocalPlaylistStore.add(pl.id, song)
+            com.music.spotui.data.api.LibraryEdits.reloadSoon()
+            android.widget.Toast.makeText(context, context.getString(R.string.playlist_created_and_added, pl.name), android.widget.Toast.LENGTH_SHORT).show()
+            onDismiss()
+            return
+        }
+        SpotifySync.createPlaylistWithTrack(context, name, song.spotifyTrackId, folderUri = folder?.first) { ok ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (ok) android.widget.Toast.makeText(context, context.getString(R.string.playlist_created_and_added, name), android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
         onDismiss()
     }
 

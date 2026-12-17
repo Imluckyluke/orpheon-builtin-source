@@ -101,7 +101,8 @@ fun PlaylistOptionsSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    fun isMine() = com.music.spotui.data.api.ProfileCache.id?.let { page.ownerUri == "spotify:user:$it" } == true
+    fun isMine() = page.uri.startsWith("local:") ||
+        com.music.spotui.data.api.ProfileCache.id?.let { page.ownerUri == "spotify:user:$it" } == true
     // The profile id is fetched once per session and is no Compose state: read again until it
     // is there (opened before it was, the sheet never showed the owner's options at all).
     var mine by remember { mutableStateOf(isMine()) }
@@ -120,7 +121,7 @@ fun PlaylistOptionsSheet(
     var stoppingCollab by remember { mutableStateOf(false) }
     var mergingInto by remember { mutableStateOf(false) }
     LaunchedEffect(page.uri, mine) {
-        if (mine) {
+        if (mine && !page.uri.startsWith("local:") && !page.uri.startsWith("deezer:playlist:")) {
             access = runCatching { MyspotiRuntime.api.playlists.access(page.uri) }.getOrNull()
             published = runCatching { MyspotiRuntime.api.playlists.published(page.uri) }.getOrNull()
         }
@@ -336,8 +337,12 @@ fun PlaylistOptionsSheet(
             TextButton(onClick = {
                 deleting = false
                 // The playlist leaves the library and the page closes now; a refusal brings it back.
-                com.music.spotui.data.api.LibraryEdits.run(context, com.music.spotui.data.api.LibraryEdits.Remove(page.uri),
-                    write = { MyspotiRuntime.api.playlists.delete(page.uri) })
+                if (page.uri.startsWith("local:")) {
+                    com.music.spotui.data.local.LocalPlaylistStore.delete(page.uri)
+                } else {
+                    com.music.spotui.data.api.LibraryEdits.run(context, com.music.spotui.data.api.LibraryEdits.Remove(page.uri),
+                        write = { MyspotiRuntime.api.playlists.delete(page.uri) })
+                }
                 onDismiss(); onDeleted()
             }) { Text(stringResource(R.string.lbl_delete), color = AppDestructive) }
         },
