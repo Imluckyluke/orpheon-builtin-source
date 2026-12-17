@@ -3,107 +3,40 @@ package com.music.spotui.data.api
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
-import com.music.spotui.data.entity.SearchResults
-import com.music.spotui.data.preferences.getRecentItems
 import com.music.spotui.di.Graph
+import com.music.spotui.video.YouTubeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.first
-import java.util.Locale
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Request
 
 /**
- * Home without a music account: Spotify's personalized feed needs an account, so when there is
- * none (or it cannot answer) the shelves are built from the same accountless catalog the search
- * uses (Deezer, iTunes, MusicBrainz…). Each shelf is a full row of albums (or a row of artists);
- * a shelf with too few real matches is left out rather than shown half-empty.
- *
- * The user's own artists and taste lead, then a mix of Persian and English genres. Nothing is
- * stored on a server.
+ * Home without a music account. Spotify's personalized feed needs one; instead of filling the
+ * screen with whatever a search happens to return, this uses Deezer's public charts — real
+ * albums and artists, the same layout Home already draws. Nothing here changes the look.
  */
 object BuiltinHome {
     private const val FRESH_MS = 30 * 60_000L
-    private const val MIN_ROW = 6
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     @Volatile private var cached: HomeFeedModel? = null
     @Volatile private var cachedAt = 0L
 
-    /** The shelves, or null when the catalog itself has nothing to show. */
     suspend fun feed(): HomeFeedModel? {
         val now = System.currentTimeMillis()
         cached?.takeIf { now - cachedAt < FRESH_MS }?.let { return it }
 
-        // What the user opened lately, then what they actually played and liked (local taste).
-        val opened = runCatching { getRecentItems(Graph.app) }.getOrDefault(emptyList())
-            .filter { it.type == "artist" && it.name.isNotBlank() }
-            .map { it.name }
-        val taste = (opened + runCatching { LocalTaste.topArtists(4) }.getOrDefault(emptyList()))
-            .map { it.trim() }.filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase(Locale.ROOT) }
-            .take(3)
-
-        // The user's artists first, then a balanced mix of Persian and English discovery. A row
-        // is only shown when the search filled it, so the screen never shows one lonely card.
-        val queries = ArrayList<Pair<String, String>>()
-        taste.forEach { queries += it to "بیشتر از $it" }
-        val fa = Locale.getDefault().language == "fa"
-        val genresFa = listOf(
-            "آهنگ جدید" to "تازه‌ها",
-            "پاپ فارسی" to "پاپ فارسی",
-            "هیپ هاپ فارسی" to "هیپ‌هاپ فارسی",
-            "رپ فارسی" to "رپ فارسی",
-            "موسیقی آرام" to "آرام",
-        )
-        val genresEn = listOf(
-            "top hits 2026" to "Popular now",
-            "new music 2026" to "New releases",
-            "hip hop" to "Hip-hop",
-            "pop music" to "Pop",
-            "chill music" to "Chill",
-        )
-        queries += (if (fa) genresFa + genresEn else genresEn + genresFa).take(6)
-
-        val found = coroutineScope {
-            val jobs = queries.map { (q, title) -> async(Dispatchers.IO) { title to search(q) } }
-            jobs.map { it.await() }
+        val fetched = coroutineScope {
+            val albums = async(Dispatchers.IO) { chart("albums", "Top albums") }
+            val artists = async(Dispatchers.IO) { chart("artists", "Top artists") }
+            val releases = async(Dispatchers.IO) { releases() }
+            albums.await() + artists.await() + releases.await()
         }
-
-        val usedAlbums = HashSet<String>()
-        val usedArtists = HashSet<String>()
-        val artistPool = LinkedHashMap<String, HomeItem.Artist>()
-        val albumSections = ArrayList<HomeSection>()
-        val albumPool = ArrayList<HomeItem.Album>()
-
-        for ((title, result) in found) {
-            if (result == null) continue
-            val albums = result.albums.asSequence()
-                .filter { it.spotifyId.isNotBlank() && it.name.isNotBlank() && it.coverUri.startsWith("http") }
-                .filter { usedAlbums.add(it.spotifyId) }
-                .map { a ->
-                    HomeItem.Album(
-                        id = a.spotifyId,
-                        name = a.name,
-                        imageUrl = a.coverUri,
-                        subtitle = a.artists.ifBlank { a.type },
-                        artists = a.artists,
-                    )
-                }.toList()
-            albumPool += albums
-            if (albums.size >= MIN_ROW) albumSections += HomeSection(title, albums.take(12))
-            for (a in result.artists) {
-                if (a.id.isBlank() || a.name.isBlank() || !a.coverUri.startsWith("http")) continue
-                if (usedArtists.add(a.id)) artistPool[a.id] = HomeItem.Artist(a.name, a.coverUri, a.id)
-            }
-        }
-        // Still nearly empty: the pooled albums, in rows of twelve, keep Home useful.
-        if (albumSections.size < 2) {
-            val extra = albumPool.distinctBy { it.id }.chunked(12).take(3)
-            extra.forEachIndexed { i, row -> if (row.size >= MIN_ROW) albumSections += HomeSection(if (i == 0) "کشف کن" else "برای تو", row) }
-        }
-
-        val sections = ArrayList<HomeSection>()
-        sections += albumSections.take(6)
-        if (artistPool.size >= MIN_ROW) sections += HomeSection("هنرمندان", artistPool.values.take(12))
+        val sections = fetched.filter { it.items.size >= 8 }
         if (sections.isEmpty()) return null
         val model = HomeFeedModel(greeting = "", sections = sections, accountless = true)
         cached = model
@@ -111,8 +44,50 @@ object BuiltinHome {
         return model
     }
 
-    private suspend fun search(query: String): SearchResults? = runCatching {
-        Graph.repository.searchEverything(query).first { it !is Response.Loading }
-            .let { (it as? Response.Success)?.data }
+    private fun chart(kind: String, title: String): HomeSection? {
+        val root = get("https://api.deezer.com/chart/0/$kind?limit=24") as? JsonObject ?: return null
+        val rows = root["data"] as? JsonArray ?: return null
+        val items = when (kind) {
+            "artists" -> rows.mapNotNull { e ->
+                val o = e as? JsonObject ?: return@mapNotNull null
+                val id = str(o, "id") ?: return@mapNotNull null
+                val name = str(o, "name") ?: return@mapNotNull null
+                val pic = str(o, "picture_xl") ?: str(o, "picture_big") ?: str(o, "picture_medium") ?: return@mapNotNull null
+                HomeItem.Artist(name = name, imageUrl = pic, id = "deezer:artist:$id")
+            }
+            else -> rows.mapNotNull { e ->
+                val o = e as? JsonObject ?: return@mapNotNull null
+                val id = str(o, "id") ?: return@mapNotNull null
+                val name = str(o, "title") ?: return@mapNotNull null
+                val cover = str(o, "cover_xl") ?: str(o, "cover_big") ?: str(o, "cover_medium") ?: return@mapNotNull null
+                val artist = (o["artist"] as? JsonObject)?.let { str(it, "name") }.orEmpty()
+                HomeItem.Album(id = "deezer:album:$id", name = name, imageUrl = cover, subtitle = artist, artists = artist)
+            }
+        }
+        return if (items.size >= 8) HomeSection(title, items.take(20)) else null
+    }
+
+    /** Deezer's editorial releases: real new albums, the same card style. */
+    private fun releases(): HomeSection? {
+        val root = get("https://api.deezer.com/editorial/0/releases?limit=24") as? JsonObject ?: return null
+        val rows = root["data"] as? JsonArray ?: return null
+        val items = rows.mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val id = str(o, "id") ?: return@mapNotNull null
+            val name = str(o, "title") ?: return@mapNotNull null
+            val cover = str(o, "cover_xl") ?: str(o, "cover_big") ?: str(o, "cover_medium") ?: return@mapNotNull null
+            val artist = (o["artist"] as? JsonObject)?.let { str(it, "name") }.orEmpty()
+            HomeItem.Album(id = "deezer:album:$id", name = name, imageUrl = cover, subtitle = artist, artists = artist)
+        }
+        return if (items.size >= 8) HomeSection("New releases", items.take(20)) else null
+    }
+
+    private fun get(url: String): kotlinx.serialization.json.JsonElement? = runCatching {
+        val req = Request.Builder().url(url).header("User-Agent", "Orpheon").build()
+        com.music.spotui.data.offline.InterruptibleHttp.read(YouTubeSource.http.newCall(req)) {
+            if (!it.isSuccessful) null else json.parseToJsonElement(it.body?.string().orEmpty())
+        }
     }.getOrNull()
+
+    private fun str(o: JsonObject?, k: String): String? = (o?.get(k) as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
 }
