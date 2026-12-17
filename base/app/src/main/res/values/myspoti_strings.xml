@@ -62,6 +62,12 @@
     <string name="lyrics_card_style_light">Light</string>
     <string name="lyrics_card_style_gradient">Gradient</string>
     <string name="lyrics_card_style_black">Black</string>
+    <string name="lyrics_size_small">Small</string>
+    <string name="lyrics_size_medium">Medium</string>
+    <string name="lyrics_size_large">Large</string>
+    <string name="lyrics_color_white">White</string>
+    <string name="lyrics_color_black">Black</string>
+    <string name="lyrics_color_green">Green</string>
     <string name="lyrics_romanization">Show romanization</string>
     <string name="lyrics_romanize">Romanize</string>
     <string name="lyrics_other_source">Try another source</string>

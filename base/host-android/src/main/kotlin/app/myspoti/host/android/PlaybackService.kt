@@ -752,7 +752,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         /** The music goes on when the app is closed from the recent apps (off: it stops). */
         fun keepsPlayingOnClose(context: Context): Boolean =
-            context.getSharedPreferences(CLOSE_PREFS, Context.MODE_PRIVATE).getBoolean(KEEP_PLAYING_KEY, false)
+            context.getSharedPreferences(CLOSE_PREFS, Context.MODE_PRIVATE).getBoolean(KEEP_PLAYING_KEY, true)
 
         fun setKeepsPlayingOnClose(context: Context, on: Boolean) =
             context.getSharedPreferences(CLOSE_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEEP_PLAYING_KEY, on).apply()

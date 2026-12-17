@@ -40,6 +40,9 @@ object BuiltinHome {
         liked()?.let { sections += it }
         recent()?.let { sections += it }
         downloaded()?.let { sections += it }
+        // Suggested playlists and artists from the public catalog: their names come from there,
+        // every song still plays through our own sources.
+        suggestions()?.let { sections += it }
         if (sections.isEmpty()) return null
         val model = HomeFeedModel(greeting = "", sections = sections, accountless = true)
         cached = model
@@ -72,6 +75,41 @@ object BuiltinHome {
         }.getOrDefault(emptyList())
         return row("Downloaded", songs)
     }
+
+    /** Suggested playlists (catalog names) and the chart's artists, as Home's own cards. */
+    private suspend fun suggestions(): List<HomeSection> {
+        val out = ArrayList<HomeSection>()
+        for ((query, title) in listOf("top hits" to "Top playlists", "hip hop" to "Hip-hop playlists", "pop" to "Pop playlists")) {
+            val entries = runCatching { PlaylistSearch.search(query, 12) }.getOrDefault(emptyList())
+            val items = entries.mapNotNull { e ->
+                if (e.name.isBlank() || e.coverUri.isBlank()) return@mapNotNull null
+                HomeItem.Playlist(name = e.name, imageUrl = e.coverUri, subtitle = e.subtitle, id = e.spotifyId)
+            }
+            if (items.size >= 6) out += HomeSection(title, items.take(12))
+        }
+        runCatching {
+            val root = getJson("https://api.deezer.com/chart/0/artists?limit=20")
+            val rows = (root as? kotlinx.serialization.json.JsonObject)?.get("data") as? kotlinx.serialization.json.JsonArray
+            val items = rows.orEmpty().mapNotNull { e ->
+                val o = e as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                fun s(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                val id = s("id") ?: return@mapNotNull null
+                val name = s("name") ?: return@mapNotNull null
+                val pic = s("picture_xl") ?: s("picture_big") ?: s("picture_medium") ?: return@mapNotNull null
+                HomeItem.Artist(name = name, imageUrl = pic, id = "deezer:artist:$id")
+            }
+            if (items.size >= 6) out += HomeSection("Top artists", items.take(12))
+        }
+        return out
+    }
+
+    private fun getJson(url: String): kotlinx.serialization.json.JsonElement? = runCatching {
+        val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Orpheon").build()
+        com.music.spotui.data.offline.InterruptibleHttp.read(com.music.spotui.video.YouTubeSource.http.newCall(req)) {
+            if (!it.isSuccessful) null else kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                .parseToJsonElement(it.body?.string().orEmpty())
+        }
+    }.getOrNull()
 
     private fun row(title: String, songs: List<SongsModel>): HomeSection? {
         val seen = HashSet<String>()

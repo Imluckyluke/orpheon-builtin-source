@@ -69,14 +69,16 @@ fun LyricsShareSheet(
             .take(6)
     }
     var style by remember { mutableStateOf(0) }
+    var fontScale by remember { mutableStateOf(1f) }
+    var ink by remember { mutableStateOf(0) }
     var file by remember { mutableStateOf<File?>(null) }
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(lines, title, artist, coverUri, style) {
+    LaunchedEffect(lines, title, artist, coverUri, style, fontScale, ink) {
         file = null
         image = null
         failed = false
-        val f = ShareCard.lyricCard(context, lines, title, artist, coverUri, style)
+        val f = ShareCard.lyricCard(context, lines, title, artist, coverUri, style, fontScale, ink)
         file = f
         failed = f == null
         image = f?.let {
@@ -101,6 +103,19 @@ fun LyricsShareSheet(
                             onClick = { style = i },
                             label = { Text(stringResource(label), maxLines = 1) },
                         )
+                    }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0.85f to R.string.lyrics_size_small, 1f to R.string.lyrics_size_medium, 1.2f to R.string.lyrics_size_large)
+                    .forEach { (v, label) ->
+                        androidx.compose.material3.FilterChip(selected = fontScale == v, onClick = { fontScale = v }, label = { Text(stringResource(label), maxLines = 1) })
+                    }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to R.string.lyrics_color_white, 1 to R.string.lyrics_color_black, 2 to R.string.lyrics_color_green)
+                    .forEach { (v, label) ->
+                        androidx.compose.material3.FilterChip(selected = ink == v, onClick = { ink = v }, label = { Text(stringResource(label), maxLines = 1) })
                     }
             }
             Spacer(Modifier.height(14.dp))
