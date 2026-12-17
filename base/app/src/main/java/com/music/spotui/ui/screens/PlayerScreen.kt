@@ -676,6 +676,7 @@ fun PlayerScreen(navController: NavController) {
                     onDevices = { showDevices = true },
                     onQueue = { showQueue = true },
                 )
+                com.music.spotui.ui.components.DownloadProgressLine(actualTrackId)
                 // Buttons from extensions (player.buttons), under the player's own controls.
                 val extTrack = androidx.compose.runtime.remember(songTitle, songSinger) { com.music.spotui.extensions.Extensions.currentTrack() }
                 com.music.spotui.extensions.ExtensionPlayerButtons(extTrack)

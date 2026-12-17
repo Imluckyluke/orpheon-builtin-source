@@ -68,11 +68,15 @@ fun LyricsShareSheet(
             .filter { it.isNotEmpty() && it != "♪" }
             .take(6)
     }
+    var style by remember { mutableStateOf(0) }
     var file by remember { mutableStateOf<File?>(null) }
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(lines, title, artist, coverUri) {
-        val f = ShareCard.lyricCard(context, lines, title, artist, coverUri)
+    LaunchedEffect(lines, title, artist, coverUri, style) {
+        file = null
+        image = null
+        failed = false
+        val f = ShareCard.lyricCard(context, lines, title, artist, coverUri, style)
         file = f
         failed = f == null
         image = f?.let {
@@ -88,6 +92,17 @@ fun LyricsShareSheet(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
         ) {
             Text(stringResource(R.string.lyrics_share_card), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(R.string.lyrics_card_style_cover, R.string.lyrics_card_style_light, R.string.lyrics_card_style_gradient, R.string.lyrics_card_style_black)
+                    .forEachIndexed { i, label ->
+                        androidx.compose.material3.FilterChip(
+                            selected = style == i,
+                            onClick = { style = i },
+                            label = { Text(stringResource(label), maxLines = 1) },
+                        )
+                    }
+            }
             Spacer(Modifier.height(14.dp))
             Box(
                 contentAlignment = Alignment.Center,

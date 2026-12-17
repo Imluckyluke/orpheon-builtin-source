@@ -177,6 +177,7 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.AppShufflePref.on,
                 onChecked = { com.music.spotui.data.preferences.AppShufflePref.set(ctx, it) },
             )
+            com.music.spotui.ui.components.BuiltinQualityPicker()
             TransitionsLink(onOpen = { sub = SUB_TRANSITIONS })
             // The local player's equalizer, speed and silence skipping (never Spotify's own songs).
             Column(

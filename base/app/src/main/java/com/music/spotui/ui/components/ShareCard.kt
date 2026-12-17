@@ -55,11 +55,11 @@ object ShareCard {
     }
 
     /** A story card of [lines] (1–4) over the song's blurred cover, title and artist at the foot. */
-    suspend fun lyricCard(context: Context, lines: List<String>, title: String, artist: String, coverUri: String): File? =
+    suspend fun lyricCard(context: Context, lines: List<String>, title: String, artist: String, coverUri: String, style: Int = 0): File? =
         withContext(Dispatchers.IO) {
             runCatching {
                 val cover = loadCover(context, coverUri)
-                val card = renderLyrics(lines, title, artist, cover)
+                val card = renderLyrics(lines, title, artist, cover, style)
                 val dir = File(context.cacheDir, "shared").apply { mkdirs() }
                 dir.listFiles()?.filter { it.name.startsWith("lyric_") }?.forEach { it.delete() }
                 File(dir, "lyric_card.png").also { f ->
@@ -107,15 +107,41 @@ object ShareCard {
         return runCatching { context.startActivity(chooser); true }.getOrDefault(false)
     }
 
-    private fun renderLyrics(lines: List<String>, title: String, artist: String, cover: Bitmap?): Bitmap {
+    private fun renderLyrics(lines: List<String>, title: String, artist: String, cover: Bitmap?, style: Int): Bitmap {
         val out = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        drawBackdrop(c, paint, cover)
+        // 0: dark over the blurred cover. 1: light card. 2: deep gradient. 3: black, big quote.
+        when (style) {
+            1 -> {
+                c.drawColor(Color.rgb(246, 246, 248))
+                if (cover != null) {
+                    val box = RectF(90f, 150f, W - 90f, 150f + (W - 180f))
+                    val layer = c.saveLayer(box, null)
+                    paint.color = Color.BLACK
+                    c.drawRoundRect(box, 28f, 28f, paint)
+                    paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+                    c.drawBitmap(cover, null, box, paint)
+                    paint.xfermode = null
+                    c.restoreToCount(layer)
+                }
+            }
+            2 -> {
+                paint.shader = LinearGradient(0f, 0f, W.toFloat(), H.toFloat(),
+                    intArrayOf(Color.rgb(24, 30, 66), Color.rgb(96, 42, 120), Color.rgb(12, 12, 20)), null, Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, W.toFloat(), H.toFloat(), paint)
+                paint.shader = null
+            }
+            3 -> c.drawColor(Color.BLACK)
+            else -> drawBackdrop(c, paint, cover)
+        }
+        val light = style == 1
+        val textColor = if (light) Color.rgb(20, 20, 24) else Color.WHITE
+        val mutedColor = if (light) Color.argb(180, 20, 20, 24) else Color.argb(200, 255, 255, 255)
 
         val text = lines.map { it.trim() }.filter { it.isNotEmpty() && it != "♪" }.take(6)
         val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = textColor
             textSize = when {
                 text.size <= 1 -> 118f
                 text.size == 2 -> 96f
@@ -133,7 +159,7 @@ object ShareCard {
             .build()
         // A soft quote mark above the words.
         val quote = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(110, 255, 255, 255); textSize = 190f
+            color = if (style == 3) Color.argb(235, 255, 255, 255) else Color.argb(110, 255, 255, 255); textSize = 190f
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
         }
         c.drawText("“", 92f, 470f, quote)
@@ -142,16 +168,16 @@ object ShareCard {
 
         val footY = H - 320f
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textSize = 44f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = textColor; textSize = 44f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(200, 255, 255, 255); textSize = 36f; textAlign = Paint.Align.CENTER
+            color = mutedColor; textSize = 36f; textAlign = Paint.Align.CENTER
         }
         c.drawText(title, W / 2f, footY, titlePaint)
         c.drawText(artist, W / 2f, footY + 54f, artistPaint)
         val mark = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(170, 255, 255, 255); textSize = 36f; textAlign = Paint.Align.CENTER
+            color = if (light) Color.argb(150, 20, 20, 24) else Color.argb(170, 255, 255, 255); textSize = 36f; textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.12f
         }
         c.drawText("ORPHEON", W / 2f, H - 130f, mark)

@@ -63,6 +63,25 @@ fun DownloadQualityPicker(modifier: Modifier = Modifier) {
     )
 }
 
+/** Streaming quality for the built-in source: the default, higher bitrate, or lossless first. */
+@Composable
+fun BuiltinQualityPicker(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var current by remember { mutableStateOf(com.music.spotui.data.preferences.BuiltinQualityPref.value) }
+    QualityGroup(
+        title = stringResource(R.string.quality_stream_title),
+        detail = stringResource(R.string.quality_stream_detail),
+        options = listOf(
+            Option(com.music.spotui.data.preferences.BuiltinQualityPref.Q.AUTO, R.string.quality_stream_auto, R.string.quality_stream_auto_detail),
+            Option(com.music.spotui.data.preferences.BuiltinQualityPref.Q.HIGH, R.string.quality_stream_high, R.string.quality_stream_high_detail),
+            Option(com.music.spotui.data.preferences.BuiltinQualityPref.Q.LOSSLESS, R.string.quality_stream_lossless, R.string.quality_stream_lossless_detail),
+        ),
+        selected = current,
+        onSelect = { current = it; com.music.spotui.data.preferences.BuiltinQualityPref.set(ctx, it) },
+        modifier = modifier,
+    )
+}
+
 private class Option<T>(val value: T, val label: Int, val detail: Int)
 
 @Composable

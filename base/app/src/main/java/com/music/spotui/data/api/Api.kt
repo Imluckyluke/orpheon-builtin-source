@@ -161,8 +161,8 @@ class Api constructor(
 
     // ── Mapping ──
 
-    private fun cover(images: List<Image>) = images.best(300)?.url.orEmpty()
-    private fun big(images: List<Image>) = images.best(640)?.url.orEmpty()
+    private fun cover(images: List<Image>) = images.best(640)?.url.orEmpty()
+    private fun big(images: List<Image>) = images.best(1000)?.url.orEmpty()
 
     fun songOf(t: Track): SongsModel {
         val id = t.uri.substringAfterLast(':')
@@ -291,6 +291,18 @@ class Api constructor(
             else -> null
         }
     }
+
+    /** Liked Songs plus the playlists kept on this phone (no music account). */
+    private fun localLibrary(): List<LibraryEntry> = runCatching {
+        listOf(likedEntry()) + com.music.spotui.data.local.LocalPlaylists.all().map { pl ->
+            LibraryEntry(
+                spotifyId = pl.id, name = pl.name,
+                subtitle = context.getString(R.string.lbl_playlist),
+                coverUri = pl.songs.firstOrNull()?.coverUri.orEmpty(),
+                isPlaylist = true, uri = pl.id,
+            )
+        }
+    }.getOrDefault(listOf(likedEntry()))
 
     private fun likedEntry() = LibraryEntry(
         spotifyId = LIKED_SONGS_ID,
@@ -979,6 +991,19 @@ class Api constructor(
      */
     suspend fun getPlaylistPage(playlistId: String, force: Boolean = false): Flow<Response<ContextPageModel>> = flow {
         emit(Response.Loading())
+        // A playlist kept on this phone: its own page, no account needed.
+        if (playlistId.startsWith("local:")) {
+            val pl = com.music.spotui.data.local.LocalPlaylists.find(playlistId)
+            if (pl == null) { emit(Response.Error(context.getString(R.string.playlist_not_found))); return@flow }
+            SongPlayer.registerContext(pl.songs.map { it.url }, playlistId)
+            emit(Response.Success(ContextPageModel(
+                uri = playlistId, type = "playlist", name = pl.name,
+                coverUri = pl.songs.firstOrNull()?.coverUri.orEmpty(),
+                metaLine = context.resources.getQuantityString(R.plurals.lbl_n_songs, pl.songs.size, pl.songs.size),
+                tracks = pl.songs, complete = true,
+            )))
+            return@flow
+        }
         if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
         val uri = "spotify:playlist:$playlistId"
         val fresh = if (force) null else PlaylistFresh.get(uri)
@@ -1094,7 +1119,7 @@ class Api constructor(
     /** Flat library (Android Auto, pickers): Liked Songs, playlists, then albums. */
     suspend fun getLibrary(): Flow<Response<List<LibraryEntry>>> = flow {
         HomeCache.library?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { emit(Response.Success(listOf(likedEntry()))); return@flow }
+        if (!ready()) { emit(Response.Success(localLibrary())); return@flow }
         runCatching {
             val playlists = api.playlists.mine().map(::playlistEntry)
             val albums = libraryLevel(null, LibraryFilter.ALBUMS).mapNotNull(::entryOf).filter { !it.isPlaylist }
@@ -1109,7 +1134,7 @@ class Api constructor(
     suspend fun getLibraryRoot(): Flow<Response<List<LibraryEntry>>> = flow {
         if (HomeCache.libraryRoot == null) HomeCache.libraryRoot = withContext(Dispatchers.IO) { ScreenCache.libraryRoot.read() }
         HomeCache.libraryRoot?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { emit(Response.Success(listOf(likedEntry()))); return@flow }
+        if (!ready()) { emit(Response.Success(localLibrary())); return@flow }
         runCatching { listOf(likedEntry()) + libraryLevel(null).mapNotNull(::entryOf) }.fold(
             onSuccess = { HomeCache.libraryRoot = it; ScreenCache.libraryRoot.write(it); PagePrefetch.schedule(it); emit(Response.Success(it)) },
             onFailure = { Log.e("Api", "getLibraryRoot failed", it); if (HomeCache.libraryRoot == null) emit(Response.Error(it.message ?: "error")) },

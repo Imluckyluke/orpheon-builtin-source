@@ -31,13 +31,24 @@ object SolidAudio {
     /** The audio of [track] from a fallback source, or null when none has a safe match. Blocks (IO). */
     fun resolve(track: TrackInfo): AudioStream? {
         if (track.title.isBlank() || track.artist.isBlank()) return null
-        val out = source("server", track) { RemoteAudio.resolve(track) }
-            ?: source("jOOX", track) { joox(track) }
-            ?: source("NetEase", track) { netease(track) }
-            ?: source("SoundCloud", track) { soundcloud(track) }
-            ?: source("JioSaavn", track) { jiosaavn(track) }
-            ?: source("Audius", track) { audius(track) }
-            ?: source("preview", track) { preview(track) }
+        val quality = runCatching { com.music.spotui.data.preferences.BuiltinQualityPref.value }
+            .getOrDefault(com.music.spotui.data.preferences.BuiltinQualityPref.Q.AUTO)
+        fun server() = source("server", track) { RemoteAudio.resolve(track, quality.name.lowercase()) }
+        fun jooxS() = source("jOOX", track) { joox(track) }
+        fun neteaseS() = source("NetEase", track) { netease(track) }
+        fun soundcloudS() = source("SoundCloud", track) { soundcloud(track) }
+        fun jiosaavnS() = source("JioSaavn", track) { jiosaavn(track) }
+        fun audiusS() = source("Audius", track) { audius(track) }
+        fun previewS() = source("preview", track) { preview(track) }
+        // Lossless first: the FLAC sources before the YouTube relay. High: the same, still
+        // preferring FLAC but falling back to the relay before the lossy-only sources.
+        val out = when (quality) {
+            com.music.spotui.data.preferences.BuiltinQualityPref.Q.LOSSLESS ->
+                jooxS() ?: neteaseS() ?: soundcloudS() ?: server() ?: jiosaavnS() ?: audiusS() ?: previewS()
+            com.music.spotui.data.preferences.BuiltinQualityPref.Q.HIGH ->
+                jooxS() ?: neteaseS() ?: server() ?: soundcloudS() ?: jiosaavnS() ?: audiusS() ?: previewS()
+            else -> server() ?: jooxS() ?: neteaseS() ?: soundcloudS() ?: jiosaavnS() ?: audiusS() ?: previewS()
+        }
         out?.also { Logbook.log("audio builtin: ${track.title}: fallback ${it.source}") }
         return out
     }

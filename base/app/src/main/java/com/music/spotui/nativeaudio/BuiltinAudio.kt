@@ -79,7 +79,7 @@ object BuiltinAudio {
                 title = title,
                 album = "YouTube",
                 singer = singer,
-                coverUri = "https://i.ytimg.com/vi/$vid/mqdefault.jpg",
+                coverUri = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
                 url = "spotify:track:yt_$vid",
                 spotifyTrackId = "yt_$vid",
                 explicit = false,
@@ -237,9 +237,14 @@ object BuiltinAudio {
         if (s.mimeType == "application/x-mpegURL" || com.music.spotui.nativeaudio.HlsCache.isHls(s.url)) return null
         // A 30-second preview is not the song: never saved as a download.
         if ((s.source?.contains("preview", ignoreCase = true) == true)) return null
+        val format = when (s.codec?.lowercase()) {
+            "flac" -> "flac"
+            "mp3" -> "mp3"
+            else -> "m4a"
+        }
         return DownloadFile(
-            url = s.url, manifest = null, headers = s.headers, format = "m4a",
-            bitDepth = null, sampleRate = null, sizeHint = null, provider = "YouTube", isrcMatched = false,
+            url = s.url, manifest = null, headers = s.headers, format = format,
+            bitDepth = null, sampleRate = null, sizeHint = null, provider = s.source ?: "YouTube", isrcMatched = false,
         )
     }
 
