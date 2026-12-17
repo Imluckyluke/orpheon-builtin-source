@@ -33,7 +33,8 @@ object SolidAudio {
         if (track.title.isBlank() || track.artist.isBlank()) return null
         val quality = runCatching { com.music.spotui.data.preferences.BuiltinQualityPref.value }
             .getOrDefault(com.music.spotui.data.preferences.BuiltinQualityPref.Q.AUTO)
-        fun server() = source("server", track) { RemoteAudio.resolve(track, quality.name.lowercase()) }
+        fun server() = if (com.music.spotui.data.preferences.ServerRelayPref.on)
+            source("server", track) { RemoteAudio.resolve(track, quality.name.lowercase()) } else null
         fun jooxS() = source("jOOX", track) { joox(track) }
         fun neteaseS() = source("NetEase", track) { netease(track) }
         fun soundcloudS() = source("SoundCloud", track) { soundcloud(track) }

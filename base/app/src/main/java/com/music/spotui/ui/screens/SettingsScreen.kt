@@ -178,6 +178,13 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { com.music.spotui.data.preferences.AppShufflePref.set(ctx, it) },
             )
             com.music.spotui.ui.components.BuiltinQualityPicker()
+            var serverRelay by remember { mutableStateOf(com.music.spotui.data.preferences.ServerRelayPref.on) }
+            OptionRow(
+                label = stringResource(R.string.settings_server_relay_title),
+                detail = stringResource(R.string.settings_server_relay_detail),
+                checked = serverRelay,
+                onChecked = { serverRelay = it; com.music.spotui.data.preferences.ServerRelayPref.set(ctx, it) },
+            )
             TransitionsLink(onOpen = { sub = SUB_TRANSITIONS })
             // The local player's equalizer, speed and silence skipping (never Spotify's own songs).
             Column(

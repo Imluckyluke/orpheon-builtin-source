@@ -68,6 +68,8 @@
     <string name="lyrics_color_white">White</string>
     <string name="lyrics_color_black">Black</string>
     <string name="lyrics_color_green">Green</string>
+    <string name="settings_server_relay_title">Server relay</string>
+    <string name="settings_server_relay_detail">Off: the app streams only from this phone and public sources. On: songs it cannot play go through our own server (resolves and streams them).</string>
     <string name="lyrics_romanization">Show romanization</string>
     <string name="lyrics_romanize">Romanize</string>
     <string name="lyrics_other_source">Try another source</string>

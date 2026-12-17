@@ -466,6 +466,118 @@ object YouTubeSource {
         return out
     }
 
+    /**
+     * The signed-in YouTube Music web client (WEB_REMIX), with the on-device BotGuard poToken and
+     * the session's cookies. It is the client that keeps answering on networks YouTube flags for
+     * the anonymous clients (the same path InnerTubeX/LastWave use); slower, so it is asked last.
+     */
+    private fun webRemixStreams(videoId: String): List<ClientAudio> {
+        init()
+        checkInterrupted()
+        val tokens = runCatching {
+            com.music.spotui.nativeaudio.potoken.NewPipePoTokenGenerator().getWebClientPoToken(videoId)
+        }.getOrElse {
+            Logbook.log("audio builtin: client web_remix token failed: ${it.javaClass.simpleName}")
+            null
+        } ?: return emptyList()
+        val loc = Locale.getDefault()
+        val sigTs = runCatching {
+            org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
+        }.getOrNull() ?: 0
+        val body = buildJsonObject {
+            put("context", buildJsonObject {
+                put("client", buildJsonObject {
+                    put("clientName", JsonPrimitive("WEB_REMIX"))
+                    put("clientVersion", JsonPrimitive("1.20250929.01.00"))
+                    put("hl", JsonPrimitive(loc.language.ifBlank { "en" }))
+                    put("gl", JsonPrimitive(loc.country.ifBlank { "US" }))
+                    put("visitorData", JsonPrimitive(tokens.visitorData))
+                })
+            })
+            put("videoId", JsonPrimitive(videoId))
+            put("contentCheckOk", JsonPrimitive(true))
+            put("racyCheckOk", JsonPrimitive(true))
+            put("serviceIntegrityDimensions", buildJsonObject { put("poToken", JsonPrimitive(tokens.playerRequestPoToken)) })
+            put("playbackContext", buildJsonObject {
+                put("contentPlaybackContext", buildJsonObject { put("signatureTimestamp", JsonPrimitive(sigTs)) })
+            })
+        }
+        val req = okhttp3.Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false")
+            .post(body.toString().toRequestBody())
+            .header("Content-Type", "application/json")
+            .header("User-Agent", WEB_UA)
+            .header("Origin", "https://music.youtube.com")
+            .also { withCookies(it, "https://music.youtube.com/youtubei/v1/player") }
+            .build()
+        val root = runCatching {
+            val text = InterruptibleHttp.read(http.newCall(req)) {
+                if (!it.isSuccessful) throw IOException("WEB_REMIX player HTTP ${it.code}")
+                it.body?.string().orEmpty()
+            }
+            Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(text) as? JsonObject
+        }.getOrElse { t ->
+            Logbook.log("audio builtin: client web_remix failed: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        } ?: return emptyList()
+        val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.content
+        if (status != "OK") {
+            Logbook.log("audio builtin: client web_remix $videoId: ${status ?: "no status"}")
+            return emptyList()
+        }
+        val formats = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }.orEmpty()
+        val player = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager")
+        val out = ArrayList<ClientAudio>()
+        for (f in formats) {
+            fun str(k: String) = (f[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val mime = str("mimeType").orEmpty()
+            if (!mime.startsWith("audio/")) continue
+            var u = str("url")
+            if (u == null) {
+                val cipher = str("signatureCipher") ?: str("cipher") ?: continue
+                val params = cipher.split("&").mapNotNull { kv ->
+                    val p = kv.split("=", limit = 2)
+                    if (p.size == 2) p[0] to java.net.URLDecoder.decode(p[1], "UTF-8") else null
+                }.toMap()
+                val raw = params["url"] ?: continue
+                val sig = params["s"]?.takeIf { it.isNotEmpty() }?.let { value ->
+                    runCatching { player.getMethod("deobfuscateSignature", String::class.java, String::class.java).invoke(null, videoId, value) as? String }.getOrNull()
+                }
+                u = if (sig != null) raw + "&" + (params["sp"] ?: "signature") + "=" + sig else raw
+            }
+            val deob = runCatching {
+                player.getMethod("getUrlWithThrottlingParameterDeobfuscated", String::class.java, String::class.java)
+                    .invoke(null, videoId, u) as? String
+            }.getOrNull() ?: continue
+            var url = deob
+            if (!url.contains("&pot=") && !tokens.streamingDataPoToken.isNullOrBlank()) url += "&pot=" + tokens.streamingDataPoToken
+            val itag = (f["itag"] as? JsonPrimitive)?.content?.toIntOrNull() ?: -1
+            val bitrate = (f["bitrate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+            val kbps = bitrate.takeIf { it > 0 }?.div(1000)
+            val mimeType = when {
+                mime.startsWith("audio/mp4") -> "audio/mp4"
+                mime.startsWith("audio/webm") -> "audio/webm"
+                else -> mime.substringBefore(';')
+            }
+            val codec = when {
+                mime.contains("mp4a") -> "aac"
+                mime.contains("opus") -> "opus"
+                else -> null
+            }
+            out += ClientAudio(
+                "web_remix", itag, if (mimeType == "audio/mp4") "M4A" else "WebM", kbps,
+                AudioStream(
+                    url = url, headers = mapOf("User-Agent" to WEB_UA), mimeType = mimeType,
+                    durationMs = (f["approxDurationMs"] as? JsonPrimitive)?.content?.toLongOrNull(),
+                    providerId = null, manifest = null, expiresInMs = null, bitDepth = null, sampleRate = null,
+                    codec = codec, source = if (kbps != null) "YouTube · $kbps kbps" else "YouTube",
+                ),
+            )
+        }
+        return out
+    }
+
     private fun androidVrStreams(videoId: String): List<ClientAudio> {
         init()
         checkInterrupted()
@@ -663,6 +775,13 @@ object YouTubeSource {
             allOut += out
             // The caller only needs one working client: stop at the first that answered.
             if (firstOnly && out.isNotEmpty()) break
+        }
+        // The signed-in WEB_REMIX client last: the one that answers flagged networks.
+        runCatching { webRemixStreams(videoId) }.getOrElse { t ->
+            Logbook.log("audio builtin: client web_remix failed: ${t.javaClass.simpleName}: ${t.message}"); emptyList()
+        }.takeIf { it.isNotEmpty() }?.let { remix ->
+            Logbook.log("audio builtin: client web_remix $videoId: ${remix.size} stream(s)")
+            allOut += remix
         }
         // Every client's streams, best first, so a refused client's address does not hide the
         // next client's (the caller checks them until one opens).
