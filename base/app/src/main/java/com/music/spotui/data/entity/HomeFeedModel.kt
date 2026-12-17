@@ -101,6 +101,19 @@ sealed class HomeItem {
     ) : HomeItem()
 
     /** Podcast show / audiobook, or a single episode ([isEpisode]). */
+    /** A song kept on this phone (a like, a recent play, a download): the local Home rows. */
+    @kotlinx.serialization.Serializable
+    data class Track(
+        override val name: String,
+        override val imageUrl: String,
+        val subtitle: String = "",
+        val url: String = "",
+        val trackId: String = "",
+        val album: String = "",
+        val durationMs: Int = 0,
+        val explicit: Boolean = false,
+    ) : HomeItem()
+
     @kotlinx.serialization.Serializable
     data class Show(
         val id: String,

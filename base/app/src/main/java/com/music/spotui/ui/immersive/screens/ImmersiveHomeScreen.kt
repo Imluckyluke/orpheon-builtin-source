@@ -251,6 +251,7 @@ private fun HomeItem.contextUri(): String = when (this) {
     is HomeItem.Playlist -> if (id.isNotBlank()) "spotify:playlist:$id" else ""
     is HomeItem.Artist -> if (id.isNotBlank()) "spotify:artist:$id" else ""
     is HomeItem.Show -> if (id.isNotBlank() && !isEpisode) "spotify:show:$id" else ""
+    is HomeItem.Track -> ""
 }
 
 /** True while this card's album, playlist or artist is the playing context, [playingContext]. */
@@ -278,6 +279,7 @@ private fun HomeItem.cardSubtitle(): String = when (this) {
     is HomeItem.Playlist -> subtitle
     is HomeItem.Artist -> stringResource(R.string.lbl_artist)
     is HomeItem.Show -> subtitle
+    is HomeItem.Track -> subtitle
 }
 
 /** The lead carousel: big artwork cards with the caption over a scrim, the next one peeking in. */

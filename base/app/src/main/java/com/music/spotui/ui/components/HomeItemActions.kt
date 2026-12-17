@@ -3,6 +3,7 @@ package com.music.spotui.ui.components
 import androidx.navigation.NavController
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.HomeItem
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
@@ -23,6 +24,7 @@ internal fun prefetchHomeItem(item: HomeItem) {
         is HomeItem.Playlist ->
             if (item.id == Api.HomeCache.LIKED_SONGS_ID) ContextViewModel.prefetch("liked", "")
             else if (item.id.isNotBlank()) ContextViewModel.prefetch("playlist", item.id)
+        is HomeItem.Track -> {}
         else -> {}
     }
 }
@@ -35,6 +37,7 @@ internal fun prefetchHomeShortcuts(shortcuts: List<HomeItem>?) {
             is HomeItem.Playlist ->
                 if (item.id == Api.HomeCache.LIKED_SONGS_ID) "liked" to ""
                 else item.id.takeIf { it.isNotBlank() }?.let { "playlist" to it }
+            is HomeItem.Track -> null
             else -> null
         }
     }
@@ -53,5 +56,15 @@ internal fun onHomeItemClick(navController: NavController, item: HomeItem) {
             if (item.id == Api.HomeCache.LIKED_SONGS_ID) navController.navigate(Routes.Liked.route)
             else if (item.id.isNotBlank()) navController.navigate(playlistRoute(item.id, item.name))
             else navController.navigate(albumRoute(item.name))
+        // A local song: it plays through the built-in source like any list row.
+        is HomeItem.Track -> {
+            val song = SongsModel(
+                id = (item.trackId.ifBlank { item.name }).hashCode(), title = item.name, album = item.album,
+                singer = item.subtitle, coverUri = item.imageUrl,
+                url = item.url.ifBlank { if (item.trackId.isNotBlank()) "spotify:track:${item.trackId}" else "" },
+                spotifyTrackId = item.trackId, explicit = item.explicit, durationMs = item.durationMs,
+            )
+            if (song.url.isNotBlank()) SongPlayer.playSong(song.url, songs = listOf(song), alone = true)
+        }
     }
 }
