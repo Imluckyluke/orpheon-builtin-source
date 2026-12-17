@@ -294,7 +294,7 @@ class Api constructor(
 
     /** Liked Songs plus the playlists kept on this phone (no music account). */
     private fun localLibrary(): List<LibraryEntry> = runCatching {
-        listOf(likedEntry()) + com.music.spotui.data.local.LocalPlaylists.all().map { pl ->
+        listOf(likedEntry()) + com.music.spotui.data.local.LocalPlaylistStore.all().map { pl ->
             LibraryEntry(
                 spotifyId = pl.id, name = pl.name,
                 subtitle = context.getString(R.string.lbl_playlist),
@@ -993,7 +993,7 @@ class Api constructor(
         emit(Response.Loading())
         // A playlist kept on this phone: its own page, no account needed.
         if (playlistId.startsWith("local:")) {
-            val pl = com.music.spotui.data.local.LocalPlaylists.find(playlistId)
+            val pl = com.music.spotui.data.local.LocalPlaylistStore.find(playlistId)
             if (pl == null) { emit(Response.Error(context.getString(R.string.playlist_not_found))); return@flow }
             SongPlayer.registerContext(pl.songs.map { it.url }, playlistId)
             emit(Response.Success(ContextPageModel(

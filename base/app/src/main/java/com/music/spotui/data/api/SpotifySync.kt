@@ -154,9 +154,9 @@ object SpotifySync {
         val title = name.trim()
         if (title.isBlank()) { onDone(false); return }
         // No music account: the playlist is kept on this phone (it is the library's own).
-        if (com.music.spotui.data.local.LocalPlaylists.localMode()) {
-            val pl = com.music.spotui.data.local.LocalPlaylists.create(title)
-            if (trackId.isNotBlank()) com.music.spotui.data.local.LocalPlaylists.songFor(trackId)?.let { com.music.spotui.data.local.LocalPlaylists.add(pl.id, it) }
+        if (com.music.spotui.data.local.LocalPlaylistStore.localMode()) {
+            val pl = com.music.spotui.data.local.LocalPlaylistStore.create(title)
+            if (trackId.isNotBlank()) com.music.spotui.data.local.LocalPlaylistStore.songFor(trackId)?.let { com.music.spotui.data.local.LocalPlaylistStore.add(pl.id, it) }
             Api.HomeCache.libraryRoot = null
             onDone(true)
             return
