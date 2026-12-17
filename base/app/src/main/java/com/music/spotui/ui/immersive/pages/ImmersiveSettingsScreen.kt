@@ -315,6 +315,8 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
     val ctx = LocalContext.current
     var headsetSkip by remember { mutableStateOf(app.myspoti.host.android.PlaybackService.skipsOnEpisodes(ctx)) }
     var keepPlaying by remember { mutableStateOf(app.myspoti.host.android.PlaybackService.keepsPlayingOnClose(ctx)) }
+    var serverRelay by remember { mutableStateOf(com.music.spotui.data.preferences.ServerRelayPref.on) }
+    var quality by remember { mutableStateOf(com.music.spotui.data.preferences.BuiltinQualityPref.value) }
     val crossfade = com.music.spotui.data.preferences.CrossfadePref.seconds
     // The first source of the audio order, when it is an extension announcing settings here:
     // they show, and Spotify's quality (kept, still used for what Spotify plays) leaves the screen.
@@ -340,6 +342,28 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                     checked = com.music.spotui.data.preferences.AppShufflePref.on,
                     onChecked = { com.music.spotui.data.preferences.AppShufflePref.set(ctx, it) },
                     detail = stringResource(R.string.myspoti_shuffle_detail),
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    stringResource(R.string.quality_stream_title), detail = stringResource(R.string.quality_stream_detail),
+                    value = qualityLabel(quality),
+                    chevron = true,
+                    onClick = {
+                        quality = when (quality) {
+                            com.music.spotui.data.preferences.BuiltinQualityPref.Q.AUTO -> com.music.spotui.data.preferences.BuiltinQualityPref.Q.HIGH
+                            com.music.spotui.data.preferences.BuiltinQualityPref.Q.HIGH -> com.music.spotui.data.preferences.BuiltinQualityPref.Q.LOSSLESS
+                            else -> com.music.spotui.data.preferences.BuiltinQualityPref.Q.AUTO
+                        }
+                        com.music.spotui.data.preferences.BuiltinQualityPref.set(ctx, quality)
+                    },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_server_relay_title), checked = serverRelay,
+                    onChecked = { serverRelay = it; com.music.spotui.data.preferences.ServerRelayPref.set(ctx, it) },
+                    detail = stringResource(R.string.settings_server_relay_detail),
                 )
             }
             row {
@@ -1171,4 +1195,12 @@ private fun DurationStepper(title: Int, value: Int, zero: Int, onChange: (Int) -
             }
         },
     )
+}
+
+/** The streaming quality shown on the row: Automatic / High / Lossless first. */
+@Composable
+private fun qualityLabel(q: com.music.spotui.data.preferences.BuiltinQualityPref.Q): String = when (q) {
+    com.music.spotui.data.preferences.BuiltinQualityPref.Q.HIGH -> stringResource(R.string.quality_stream_high)
+    com.music.spotui.data.preferences.BuiltinQualityPref.Q.LOSSLESS -> stringResource(R.string.quality_stream_lossless)
+    else -> stringResource(R.string.quality_stream_auto)
 }
