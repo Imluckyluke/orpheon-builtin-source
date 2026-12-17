@@ -835,6 +835,19 @@ class Api constructor(
      * with [full] (a pull-to-refresh), every page is read.
      */
     suspend fun getLikedPage(full: Boolean = false): Flow<Response<ContextPageModel>> = flow {
+        // No music account: Liked Songs is what this phone kept, with a cover from the first song.
+        if (com.music.spotui.data.local.LocalPlaylistStore.localMode()) {
+            val local = com.music.spotui.data.preferences.LocalLikes.all()
+            val cover = local.firstOrNull()?.coverUri.orEmpty()
+            emit(Response.Success(ContextPageModel(
+                uri = "spotify:collection:tracks", type = "liked",
+                name = context.getString(R.string.lbl_liked_songs),
+                coverUri = cover.ifBlank { HomeCache.LIKED_COVER },
+                metaLine = context.resources.getQuantityString(R.plurals.lbl_n_songs, local.size, local.size),
+                tracks = local, complete = true,
+            )))
+            return@flow
+        }
         fun page(tracks: List<SongsModel>, complete: Boolean): ContextPageModel {
             // Likes kept on this phone (catalog / built-in-source songs) lead the list.
             val all = (com.music.spotui.data.preferences.LocalLikes.all() + tracks)
@@ -1005,6 +1018,20 @@ class Api constructor(
      */
     suspend fun getPlaylistPage(playlistId: String, force: Boolean = false): Flow<Response<ContextPageModel>> = flow {
         emit(Response.Loading())
+        // A playlist of a public catalog (Deezer): its own page; its songs play through our sources.
+        if (playlistId.startsWith("deezer:playlist:")) {
+            val tracks = PlaylistSearch.tracks(playlistId)
+            if (tracks.isEmpty()) { emit(Response.Error(context.getString(R.string.playlist_not_found))); return@flow }
+            SongPlayer.registerContext(tracks.map { it.url }, playlistId)
+            emit(Response.Success(ContextPageModel(
+                uri = playlistId, type = "playlist",
+                name = tracks.firstOrNull { it.album.isNotBlank() }?.album.orEmpty().ifBlank { "Playlist" },
+                coverUri = tracks.firstOrNull()?.coverUri.orEmpty(),
+                metaLine = context.resources.getQuantityString(R.plurals.lbl_n_songs, tracks.size, tracks.size),
+                tracks = tracks, complete = true,
+            )))
+            return@flow
+        }
         // A playlist kept on this phone: its own page, no account needed.
         if (playlistId.startsWith("local:")) {
             val pl = com.music.spotui.data.local.LocalPlaylistStore.find(playlistId)
@@ -1133,7 +1160,7 @@ class Api constructor(
     /** Flat library (Android Auto, pickers): Liked Songs, playlists, then albums. */
     suspend fun getLibrary(): Flow<Response<List<LibraryEntry>>> = flow {
         HomeCache.library?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { emit(Response.Success(localLibrary())); return@flow }
+        if (com.music.spotui.data.local.LocalPlaylistStore.localMode() || !ready()) { emit(Response.Success(localLibrary())); return@flow }
         runCatching {
             val playlists = api.playlists.mine().map(::playlistEntry)
             val albums = libraryLevel(null, LibraryFilter.ALBUMS).mapNotNull(::entryOf).filter { !it.isPlaylist }
@@ -1148,7 +1175,7 @@ class Api constructor(
     suspend fun getLibraryRoot(): Flow<Response<List<LibraryEntry>>> = flow {
         if (HomeCache.libraryRoot == null) HomeCache.libraryRoot = withContext(Dispatchers.IO) { ScreenCache.libraryRoot.read() }
         HomeCache.libraryRoot?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { emit(Response.Success(localLibrary())); return@flow }
+        if (com.music.spotui.data.local.LocalPlaylistStore.localMode() || !ready()) { emit(Response.Success(localLibrary())); return@flow }
         runCatching { listOf(likedEntry()) + libraryLevel(null).mapNotNull(::entryOf) }.fold(
             onSuccess = { HomeCache.libraryRoot = it; ScreenCache.libraryRoot.write(it); PagePrefetch.schedule(it); emit(Response.Success(it)) },
             onFailure = { Log.e("Api", "getLibraryRoot failed", it); if (HomeCache.libraryRoot == null) emit(Response.Error(it.message ?: "error")) },

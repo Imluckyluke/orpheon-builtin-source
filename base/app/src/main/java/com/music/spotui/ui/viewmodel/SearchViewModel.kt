@@ -104,6 +104,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             var meta: SearchResults? = null
             var metaError: String? = null
             var ytSongs: List<SongsModel>? = null
+            var ytPlaylists: List<com.music.spotui.data.entity.LibraryEntry>? = null
             var lastPublished: SearchResults? = null
             // What the screen sees: the stream source's own results (playable) before the
             // metadata provider's, merged as each side answers.
@@ -115,7 +116,10 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                     // art tracks…), which carry the clean title/artist and find lyrics; the
                     // stream source's own YouTube results fill in after them, the same
                     // recording only once.
-                    base != null -> base.copy(songs = mergeSongs(base.songs, yt))
+                    base != null -> base.copy(
+                        songs = mergeSongs(base.songs, yt),
+                        playlists = mergePlaylists(base.playlists, ytPlaylists.orEmpty()),
+                    )
                     yt.isNotEmpty() -> SearchResults(songs = yt)
                     else -> null
                 } ?: return
@@ -134,7 +138,17 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                     } catch (t: Throwable) {
                         emptyList()
                     }
-                    if (meta != null || metaError != null || ytSongs.orEmpty().isNotEmpty()) publish()
+                    if (meta != null || metaError != null || ytSongs.orEmpty().isNotEmpty() || ytPlaylists.orEmpty().isNotEmpty()) publish()
+                }
+                launch(Dispatchers.IO) {
+                    ytPlaylists = try {
+                        com.music.spotui.data.api.PlaylistSearch.search(query, 15)
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        emptyList()
+                    }
+                    if (meta != null || metaError != null || ytPlaylists.orEmpty().isNotEmpty()) publish()
                 }
                 launch(Dispatchers.IO) {
                     repository.searchEverything(query).collect { result ->
@@ -185,6 +199,16 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         for (s in originals) {
             val k = songKey(s)
             if (k == "|" || seen.add(k)) out += s
+        }
+        return out
+    }
+
+    private fun mergePlaylists(catalog: List<com.music.spotui.data.entity.LibraryEntry>, extra: List<com.music.spotui.data.entity.LibraryEntry>): List<com.music.spotui.data.entity.LibraryEntry> {
+        val out = ArrayList<com.music.spotui.data.entity.LibraryEntry>()
+        val seen = HashSet<String>()
+        for (p in catalog + extra) {
+            val key = p.spotifyId.ifBlank { p.uri.ifBlank { p.name } }
+            if (seen.add(key)) out += p
         }
         return out
     }

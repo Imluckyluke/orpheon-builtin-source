@@ -158,6 +158,8 @@ object SpotifySync {
             val pl = com.music.spotui.data.local.LocalPlaylistStore.create(title)
             if (trackId.isNotBlank()) com.music.spotui.data.local.LocalPlaylistStore.songFor(trackId)?.let { com.music.spotui.data.local.LocalPlaylistStore.add(pl.id, it) }
             Api.HomeCache.libraryRoot = null
+            LibraryEdits.version.value++
+            LibraryEdits.reloads.tryEmit(Unit)
             onDone(true)
             return
         }
