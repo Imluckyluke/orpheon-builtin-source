@@ -716,6 +716,20 @@ class Api constructor(
         )
         emit(Response.Success(model))
         ArtistCache.map[uri] = System.currentTimeMillis() to model
+        // The catalog may hold only part of an artist's catalogue (or a lesser duplicate account):
+        // the artist's playable YouTube songs are added, so the page is complete.
+        runCatching {
+            val name = page.artist.name.ifBlank { artistName }
+            val yt = com.music.spotui.nativeaudio.BuiltinAudio.searchSongs(name, 20)
+            val known = top.map { it.first.spotifyTrackId }.toHashSet()
+            val extra = yt.filter { it.spotifyTrackId.isNotBlank() && it.spotifyTrackId !in known }
+                .map { ArtistTrackUi(it, null) }
+            if (extra.isNotEmpty()) {
+                val full = model.copy(topTracks = model.topTracks + extra)
+                ArtistCache.map[uri] = System.currentTimeMillis() to full
+                emit(Response.Success(full))
+            }
+        }
         // The overview carries only part of the discography: the whole list follows.
         // Every page of it (big artists have hundreds of singles), up to a sane cap.
         val all = runCatching {

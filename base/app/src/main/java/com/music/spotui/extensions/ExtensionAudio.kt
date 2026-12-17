@@ -173,7 +173,7 @@ object ExtensionAudio {
         prefetchScope.launch {
             runCatching {
                 if (!OfflineStore.isOnline(com.music.spotui.di.Graph.app)) return@launch
-                val count = if (com.music.spotui.data.DataSaver.metered) 1 else 3
+                val count = if (com.music.spotui.data.DataSaver.metered) 2 else 5
                 val next = withContext(Dispatchers.Main) { LocalPlayer.upcoming(count) }
                 for (t in next) {
                     if (t.uri.scheme != SCHEME) continue
@@ -221,7 +221,7 @@ object ExtensionAudio {
     suspend fun warm(songs: List<SongsModel>) {
         if (!Extensions.hasAudioSource() || com.music.spotui.data.DataSaver.active || !OfflineStore.isOnline(com.music.spotui.di.Graph.app)) return
         if (com.music.spotui.di.SongPlayer.activeDevice.value != null) return
-        val count = if (com.music.spotui.data.DataSaver.metered) 1 else 3
+        val count = if (com.music.spotui.data.DataSaver.metered) 2 else 5
         val list = songs.asSequence()
             .filter { it.spotifyTrackId.isNotBlank() && it.playable && !OfflineStore.isDownloaded(it.spotifyTrackId) }
             .filter { known[it.spotifyTrackId]?.fresh != true }

@@ -195,25 +195,28 @@ object BuiltinAudio {
         }
         val avoid = if (fresh) lastPicked[k] else null
         val t0 = now
-        val s = try {
-            lookup(track, fresh = fresh, avoid = avoid)
-        } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            lastError = "${t.javaClass.simpleName}: ${t.message}"
-            Logbook.log("audio builtin: ${track.title}: FAILED ${t.javaClass.simpleName}: ${t.message}")
-            null
-        }
-        // YouTube had nothing (blocked, no stream, no match): the Solid Source fallbacks.
-        var s2 = s
-        if (s2 == null && track.title.isNotBlank() && track.artist.isNotBlank()) {
-            val fallback = try {
+        // The server relay / public sources go first: they answer in about a second even when
+        // YouTube refuses this phone's IP, so a tap and a skip start at once. The on-device
+        // YouTube clients are the fallback now, not the first thing tried.
+        var s2: AudioStream? = null
+        if (track.title.isNotBlank() && track.artist.isNotBlank()) {
+            s2 = try {
                 SolidAudio.resolve(track)
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                Logbook.log("audio builtin: fallback ${track.title}: ${t.javaClass.simpleName}: ${t.message}")
+                Logbook.log("audio builtin: sources ${track.title}: ${t.javaClass.simpleName}: ${t.message}")
                 null
             }
-            if (fallback != null) { s2 = fallback; lastError = null }
+        }
+        if (s2 == null) {
+            s2 = try {
+                lookup(track, fresh = fresh, avoid = avoid)
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                lastError = "${t.javaClass.simpleName}: ${t.message}"
+                Logbook.log("audio builtin: ${track.title}: FAILED ${t.javaClass.simpleName}: ${t.message}")
+                null
+            }
         }
         val ms = System.currentTimeMillis() - t0
         if (s2 != null) {
