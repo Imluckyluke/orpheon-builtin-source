@@ -65,6 +65,15 @@ object LocalPlaylistStore {
         save()
     }
 
+    @Synchronized fun delete(id: String) { load(); map.remove(id); save() }
+
+    @Synchronized fun rename(id: String, name: String) {
+        load()
+        val pl = map[id] ?: return
+        map[id] = pl.copy(name = name.trim().ifBlank { pl.name })
+        save()
+    }
+
     @Synchronized fun remove(id: String, key: String) {
         load()
         val pl = map[id] ?: return
